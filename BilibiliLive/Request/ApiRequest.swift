@@ -316,7 +316,7 @@ enum ApiRequest {
         }
 
         struct Args: Codable, Hashable {
-            let up_id: Int?
+            var up_id: Int? = nil
             let up_name: String?
 //            let aid: Int?
         }

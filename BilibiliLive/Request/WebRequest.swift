@@ -836,7 +836,7 @@ struct VideoDetail: Codable, Hashable {
             let share: Int
             let danmaku: Int
             let view: Int
-            let reply: Int?
+            var reply: Int? = nil
         }
 
         struct UgcSeason: Codable, Hashable {
