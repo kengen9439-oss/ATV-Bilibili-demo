@@ -133,8 +133,8 @@ class VideoDetailViewController: UIViewController {
         super.viewDidLoad()
 
         view.backgroundColor = BLTheme.canvasBase
-        effectContainerView.effect = UIBlurEffect(style: .dark)
-        effectContainerView.contentView.backgroundColor = UIColor(hex: 0x0B0B0E, alpha: 0.34)
+        effectContainerView.effect = UIBlurEffect(style: BLTheme.glassBlurStyle)
+        effectContainerView.contentView.backgroundColor = BLTheme.detailOverlayTint
         coverImageView.layer.cornerRadius = 18
         coverImageView.layer.cornerCurve = .continuous
         coverImageView.clipsToBounds = true
@@ -774,7 +774,7 @@ class BLCardView: TVCardView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        cardBackgroundColor = UIColor(hex: 0x18181E, alpha: 0.72)
+        cardBackgroundColor = BLTheme.cardSurface
     }
 }
 
@@ -870,7 +870,7 @@ class RelatedVideoCell: BLMotionCollectionViewCell {
             self.layer.shadowColor = self.isFocused ? BLTheme.focusGlowColor.cgColor : UIColor.black.cgColor
             self.layer.shadowOpacity = self.isFocused ? BLTheme.focusShadowOpacity : 0
             self.layer.shadowRadius = self.isFocused ? 22.0 : 0
-            self.titleLabel.textColor = self.isFocused ? .white : BLTheme.textPrimary
+            self.titleLabel.textColor = BLTheme.textPrimary
         }
         if isFocused {
             startScroll()

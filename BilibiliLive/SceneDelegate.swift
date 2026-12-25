@@ -11,7 +11,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
         guard let windowScene = scene as? UIWindowScene else { return }
         let window = UIWindow(windowScene: windowScene)
-        window.overrideUserInterfaceStyle = .dark
+        window.overrideUserInterfaceStyle = Settings.themeAppearanceMode.uiInterfaceStyle
         window.backgroundColor = BLTheme.canvasBase
         window.tintColor = BLTheme.accentColor
         self.window = window
@@ -37,6 +37,8 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     @objc private func handleThemeAccentDidChange() {
+        window?.overrideUserInterfaceStyle = Settings.themeAppearanceMode.uiInterfaceStyle
+        window?.backgroundColor = BLTheme.canvasBase
         window?.tintColor = BLTheme.accentColor
     }
 

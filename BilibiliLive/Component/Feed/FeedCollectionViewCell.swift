@@ -37,7 +37,7 @@ class FeedCollectionViewCell: BLMotionCollectionViewCell {
         imageView.layer.cornerCurve = .continuous
         imageView.backgroundColor = BLTheme.cardPlaceholder
         imageView.layer.borderWidth = 1.0
-        imageView.layer.borderColor = UIColor(white: 1.0, alpha: 0.08).cgColor
+        imageView.layer.borderColor = BLTheme.hairlineBorder.cgColor
         imageView.clipsToBounds = true
         imageView.contentMode = .scaleAspectFill
 
@@ -131,11 +131,11 @@ class FeedCollectionViewCell: BLMotionCollectionViewCell {
             self.imageView.layer.borderWidth = self.isFocused ? 3.5 : 1.0
             self.imageView.layer.borderColor = self.isFocused
                 ? BLTheme.focusBorder.cgColor
-                : UIColor(white: 1.0, alpha: 0.08).cgColor
+                : BLTheme.hairlineBorder.cgColor
             self.layer.shadowColor = self.isFocused ? BLTheme.focusGlowColor.cgColor : UIColor.black.cgColor
             self.layer.shadowOpacity = self.isFocused ? BLTheme.focusShadowOpacity : 0
             self.layer.shadowRadius = self.isFocused ? 22.0 : 0
-            self.titleLabel.textColor = self.isFocused ? .white : BLTheme.textPrimary
+            self.titleLabel.textColor = BLTheme.textPrimary
         }
         if isFocused {
             BLTheme.updateBackdropTint(imageView.image?.averageAmbientTint(), on: self)

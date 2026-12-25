@@ -36,6 +36,23 @@ enum ThemeAccentStyle: String, Codable, CaseIterable {
     }
 }
 
+enum ThemeAppearanceMode: String, Codable, CaseIterable {
+    case dark
+    case light
+    case system
+
+    var title: String {
+        switch self {
+        case .dark:
+            return "深色模式"
+        case .light:
+            return "浅色模式"
+        case .system:
+            return "跟随系统"
+        }
+    }
+}
+
 extension Notification.Name {
     static let themeAccentDidChange = Notification.Name("BLThemeAccentDidChange")
 }
@@ -53,6 +70,9 @@ enum Settings {
 
     @UserDefaultCodable("Settings.themeAccentStyle", defaultValue: .pink)
     static var themeAccentStyle: ThemeAccentStyle
+
+    @UserDefaultCodable("Settings.themeAppearanceMode", defaultValue: .dark)
+    static var themeAppearanceMode: ThemeAppearanceMode
 
     @UserDefault("Settings.direatlyEnterVideo", defaultValue: false)
     static var direatlyEnterVideo: Bool

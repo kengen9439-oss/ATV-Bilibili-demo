@@ -216,11 +216,11 @@ private final class VideoPlayerCommentCardCell: BLMotionCollectionViewCell {
         scaleFactor = 1.05
         contentView.addSubview(blurView)
         blurView.translatesAutoresizingMaskIntoConstraints = false
-        blurView.contentView.backgroundColor = BLTheme.glassTintSubtle
+        blurView.contentView.backgroundColor = BLTheme.glassTintHUD
         blurView.layer.cornerRadius = 18
         blurView.layer.cornerCurve = .continuous
         blurView.layer.borderWidth = 1
-        blurView.layer.borderColor = BLTheme.glassRim.cgColor
+        blurView.layer.borderColor = UIColor(white: 1.0, alpha: 0.16).cgColor
         blurView.clipsToBounds = true
 
         focusedBackgroundView.isHidden = true
@@ -328,13 +328,13 @@ private final class VideoPlayerCommentCardCell: BLMotionCollectionViewCell {
         if isMoreCard {
             avatarView.tintColor = isFocused ? BLTheme.focusForeground : BLTheme.accentColor
         } else {
-            avatarView.tintColor = isFocused ? BLTheme.focusForeground : BLTheme.textSecondary
+            avatarView.tintColor = isFocused ? BLTheme.focusForeground : UIColor(white: 1.0, alpha: 0.72)
         }
-        userLabel.textColor = isFocused ? BLTheme.focusForeground : BLTheme.textPrimary
+        userLabel.textColor = isFocused ? BLTheme.focusForeground : UIColor(hex: 0xF5F5F7)
         subReplyLabel.textColor = isFocused ? BLTheme.focusSecondaryForeground : BLTheme.accentColor
-        messageLabel.textColor = isFocused ? BLTheme.focusForeground : BLTheme.textSecondary
+        messageLabel.textColor = isFocused ? BLTheme.focusForeground : UIColor(white: 1.0, alpha: 0.78)
         blurView.layer.borderWidth = isFocused ? 2.0 : 1.0
-        blurView.layer.borderColor = isFocused ? BLTheme.focusBorder.cgColor : BLTheme.glassRim.cgColor
+        blurView.layer.borderColor = isFocused ? BLTheme.focusBorder.cgColor : UIColor(white: 1.0, alpha: 0.16).cgColor
         layer.shadowColor = isFocused ? BLTheme.focusGlowColor.cgColor : UIColor.black.cgColor
         layer.shadowOpacity = isFocused ? BLTheme.focusShadowOpacity : 0
     }

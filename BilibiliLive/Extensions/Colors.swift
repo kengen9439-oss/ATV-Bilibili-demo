@@ -24,13 +24,41 @@ extension UIColor {
     }
 }
 
+extension ThemeAppearanceMode {
+    var uiInterfaceStyle: UIUserInterfaceStyle {
+        switch self {
+        case .dark:
+            return .dark
+        case .light:
+            return .light
+        case .system:
+            return .unspecified
+        }
+    }
+}
+
 enum BLTheme {
-    static let canvasBase = UIColor(hex: 0x0A0A0D)
-    static let canvasMid = UIColor(hex: 0x111116)
-    static let canvasDeep = UIColor(hex: 0x060608)
+    static var isLightMode: Bool {
+        switch Settings.themeAppearanceMode {
+        case .dark:
+            return false
+        case .light:
+            return true
+        case .system:
+            return UIScreen.main.traitCollection.userInterfaceStyle == .light
+        }
+    }
+
+    static var glassBlurStyle: UIBlurEffect.Style {
+        isLightMode ? .light : .dark
+    }
+
+    static var canvasBase: UIColor { isLightMode ? UIColor(hex: 0xF2F4F8) : UIColor(hex: 0x0A0A0D) }
+    static var canvasMid: UIColor { isLightMode ? UIColor(hex: 0xE8ECF4) : UIColor(hex: 0x111116) }
+    static var canvasDeep: UIColor { isLightMode ? UIColor(hex: 0xDDE3EE) : UIColor(hex: 0x060608) }
     static let brandPink = UIColor(hex: 0xFB7299)
     static let brandBlue = UIColor(hex: 0x00AEEC)
-    static let accentCyan = UIColor(hex: 0x38BDF8)
+    static var accentCyan: UIColor { isLightMode ? UIColor(hex: 0x0284C7) : UIColor(hex: 0x38BDF8) }
 
     static var accentColor: UIColor {
         switch Settings.themeAccentStyle {
@@ -39,19 +67,19 @@ enum BLTheme {
         case .blue:
             return brandBlue
         case .white:
-            return .white
+            return isLightMode ? UIColor(hex: 0x1C1C24) : .white
         }
     }
 
     static var accentPink: UIColor { accentColor }
-    static let textPrimary = UIColor(hex: 0xF5F5F7)
-    static let textSecondary = UIColor(white: 1.0, alpha: 0.66)
-    static let textMuted = UIColor(white: 1.0, alpha: 0.45)
+    static var textPrimary: UIColor { isLightMode ? UIColor(hex: 0x14141A) : UIColor(hex: 0xF5F5F7) }
+    static var textSecondary: UIColor { isLightMode ? UIColor(hex: 0x14141A, alpha: 0.68) : UIColor(white: 1.0, alpha: 0.66) }
+    static var textMuted: UIColor { isLightMode ? UIColor(hex: 0x14141A, alpha: 0.46) : UIColor(white: 1.0, alpha: 0.45) }
     static let textOnLight = UIColor(hex: 0x0E0E12)
-    static let glassSurface = UIColor(white: 1.0, alpha: 0.06)
-    static let glassSurfaceHover = UIColor(white: 1.0, alpha: 0.12)
-    static let sidebarPanelFill = UIColor(hex: 0x121216, alpha: 0.72)
-    static let hairlineBorder = UIColor(white: 1.0, alpha: 0.10)
+    static var glassSurface: UIColor { isLightMode ? UIColor(white: 1.0, alpha: 0.56) : UIColor(white: 1.0, alpha: 0.06) }
+    static var glassSurfaceHover: UIColor { isLightMode ? UIColor(white: 1.0, alpha: 0.78) : UIColor(white: 1.0, alpha: 0.12) }
+    static var sidebarPanelFill: UIColor { isLightMode ? UIColor(white: 1.0, alpha: 0.64) : UIColor(hex: 0x121216, alpha: 0.72) }
+    static var hairlineBorder: UIColor { isLightMode ? UIColor.black.withAlphaComponent(0.09) : UIColor(white: 1.0, alpha: 0.10) }
     static var focusSurface: UIColor {
         switch Settings.themeAccentStyle {
         case .pink:
@@ -59,7 +87,7 @@ enum BLTheme {
         case .blue:
             return brandBlue.withAlphaComponent(0.92)
         case .white:
-            return UIColor(white: 1.0, alpha: 0.95)
+            return isLightMode ? UIColor(hex: 0x1C1C24, alpha: 0.94) : UIColor(white: 1.0, alpha: 0.95)
         }
     }
 
@@ -68,7 +96,7 @@ enum BLTheme {
         case .pink, .blue:
             return .white
         case .white:
-            return textOnLight
+            return isLightMode ? .white : textOnLight
         }
     }
 
@@ -77,32 +105,36 @@ enum BLTheme {
         case .pink, .blue:
             return UIColor(white: 1.0, alpha: 0.88)
         case .white:
-            return UIColor(hex: 0x33333D)
+            return isLightMode ? UIColor(white: 1.0, alpha: 0.84) : UIColor(hex: 0x33333D)
         }
     }
 
     static var badgeTextColor: UIColor {
-        Settings.themeAccentStyle == .white ? textOnLight : .white
+        (Settings.themeAccentStyle == .white && !isLightMode) ? textOnLight : .white
     }
 
     static var selectedTintFill: UIColor {
-        Settings.themeAccentStyle == .white
-            ? UIColor(white: 1.0, alpha: 0.14)
-            : accentColor.withAlphaComponent(0.18)
+        if Settings.themeAccentStyle == .white {
+            return isLightMode ? UIColor.black.withAlphaComponent(0.08) : UIColor(white: 1.0, alpha: 0.14)
+        }
+        return accentColor.withAlphaComponent(isLightMode ? 0.14 : 0.18)
     }
 
     static var selectedTintBorder: UIColor {
-        Settings.themeAccentStyle == .white
-            ? UIColor(white: 1.0, alpha: 0.30)
-            : accentColor.withAlphaComponent(0.65)
+        if Settings.themeAccentStyle == .white {
+            return isLightMode ? UIColor.black.withAlphaComponent(0.24) : UIColor(white: 1.0, alpha: 0.30)
+        }
+        return accentColor.withAlphaComponent(0.65)
     }
 
-    static let cardPlaceholder = UIColor(hex: 0x18181E)
-    static let glassTintSubtle = UIColor(hex: 0x16161C, alpha: 0.20)
-    static let glassTintElevated = UIColor(white: 1.0, alpha: 0.12)
+    static var cardPlaceholder: UIColor { isLightMode ? UIColor(hex: 0xE2E6F0) : UIColor(hex: 0x18181E) }
+    static var glassTintSubtle: UIColor { isLightMode ? UIColor(white: 1.0, alpha: 0.62) : UIColor(hex: 0x16161C, alpha: 0.20) }
+    static var glassTintElevated: UIColor { isLightMode ? UIColor(white: 1.0, alpha: 0.84) : UIColor(white: 1.0, alpha: 0.12) }
     static let glassTintHUD = UIColor(hex: 0x101015, alpha: 0.28)
-    static let glassRim = UIColor(white: 1.0, alpha: 0.15)
-    static let glassRimStrong = UIColor(white: 1.0, alpha: 0.28)
+    static var detailOverlayTint: UIColor { isLightMode ? UIColor(hex: 0xF4F6FA, alpha: 0.72) : UIColor(hex: 0x0B0B0E, alpha: 0.34) }
+    static var cardSurface: UIColor { isLightMode ? UIColor(white: 1.0, alpha: 0.84) : UIColor(hex: 0x18181E, alpha: 0.72) }
+    static var glassRim: UIColor { isLightMode ? UIColor.black.withAlphaComponent(0.09) : UIColor(white: 1.0, alpha: 0.15) }
+    static var glassRimStrong: UIColor { isLightMode ? UIColor.black.withAlphaComponent(0.18) : UIColor(white: 1.0, alpha: 0.28) }
     static var focusBorder: UIColor {
         accentColor.withAlphaComponent(0.96)
     }
@@ -112,19 +144,26 @@ enum BLTheme {
     }
 
     static var focusShadowOpacity: Float {
-        Settings.themeAccentStyle == .white ? 0.38 : 0.62
+        if isLightMode {
+            return Settings.themeAccentStyle == .white ? 0.28 : 0.45
+        }
+        return Settings.themeAccentStyle == .white ? 0.38 : 0.62
     }
 
     static func makeGlassView(cornerRadius: CGFloat,
-                              tint: UIColor = glassTintSubtle,
-                              borderColor: UIColor = glassRim) -> UIVisualEffectView
+                              tint: UIColor? = nil,
+                              borderColor: UIColor? = nil,
+                              forceDark: Bool = false) -> UIVisualEffectView
     {
-        let view = UIVisualEffectView(effect: UIBlurEffect(style: .dark))
-        view.contentView.backgroundColor = tint
+        let effectStyle: UIBlurEffect.Style = forceDark ? .dark : glassBlurStyle
+        let resolvedTint = tint ?? (forceDark ? glassTintHUD : glassTintSubtle)
+        let resolvedBorder = borderColor ?? (forceDark ? UIColor(white: 1.0, alpha: 0.18) : glassRim)
+        let view = UIVisualEffectView(effect: UIBlurEffect(style: effectStyle))
+        view.contentView.backgroundColor = resolvedTint
         view.layer.cornerRadius = cornerRadius
         view.layer.cornerCurve = .continuous
         view.layer.borderWidth = 1
-        view.layer.borderColor = borderColor.cgColor
+        view.layer.borderColor = resolvedBorder.cgColor
         view.clipsToBounds = true
         return view
     }
@@ -217,23 +256,12 @@ final class BLAmbientBackdropView: UIView {
 
     private func setup() {
         isUserInteractionEnabled = false
-        backgroundColor = BLTheme.canvasBase
-
-        baseGradient.colors = [
-            UIColor(hex: 0x1B1B22).cgColor,
-            UIColor(hex: 0x101015).cgColor,
-            UIColor(hex: 0x07070A).cgColor,
-        ]
         baseGradient.locations = [0.0, 0.52, 1.0]
         baseGradient.startPoint = CGPoint(x: 0.0, y: 0.0)
         baseGradient.endPoint = CGPoint(x: 1.0, y: 1.0)
         layer.addSublayer(baseGradient)
 
         topGlow.type = .radial
-        topGlow.colors = [
-            UIColor(white: 1.0, alpha: 0.085).cgColor,
-            UIColor(white: 1.0, alpha: 0.0).cgColor,
-        ]
         topGlow.startPoint = CGPoint(x: 0.22, y: 0.12)
         topGlow.endPoint = CGPoint(x: 0.72, y: 0.72)
         layer.addSublayer(topGlow)
@@ -241,8 +269,9 @@ final class BLAmbientBackdropView: UIView {
         bottomGlow.type = .radial
         bottomGlow.startPoint = CGPoint(x: 0.88, y: 0.90)
         bottomGlow.endPoint = CGPoint(x: 0.35, y: 0.28)
-        applyAccentGlow()
         layer.addSublayer(bottomGlow)
+
+        applyPalette()
 
         NotificationCenter.default.addObserver(self,
                                                selector: #selector(handleThemeAccentChanged),
@@ -250,16 +279,50 @@ final class BLAmbientBackdropView: UIView {
                                                object: nil)
     }
 
-    @objc private func handleThemeAccentChanged() {
-        applyAccentGlow()
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
+            applyPalette()
+        }
     }
 
-    private func applyAccentGlow() {
-        let alpha: CGFloat = Settings.themeAccentStyle == .white ? 0.055 : 0.105
-        bottomGlow.colors = [
-            BLTheme.accentColor.withAlphaComponent(alpha).cgColor,
-            BLTheme.accentColor.withAlphaComponent(0.0).cgColor,
-        ]
+    @objc private func handleThemeAccentChanged() {
+        applyPalette()
+    }
+
+    private func applyPalette() {
+        backgroundColor = BLTheme.canvasBase
+        if BLTheme.isLightMode {
+            baseGradient.colors = [
+                UIColor(hex: 0xF7F8FC).cgColor,
+                UIColor(hex: 0xEEF1F7).cgColor,
+                UIColor(hex: 0xE3E8F2).cgColor,
+            ]
+            topGlow.colors = [
+                UIColor.white.withAlphaComponent(0.75).cgColor,
+                UIColor.white.withAlphaComponent(0.0).cgColor,
+            ]
+            let alpha: CGFloat = Settings.themeAccentStyle == .white ? 0.05 : 0.11
+            bottomGlow.colors = [
+                BLTheme.accentColor.withAlphaComponent(alpha).cgColor,
+                BLTheme.accentColor.withAlphaComponent(0.0).cgColor,
+            ]
+        } else {
+            baseGradient.colors = [
+                UIColor(hex: 0x1B1B22).cgColor,
+                UIColor(hex: 0x101015).cgColor,
+                UIColor(hex: 0x07070A).cgColor,
+            ]
+            topGlow.colors = [
+                UIColor(white: 1.0, alpha: 0.085).cgColor,
+                UIColor(white: 1.0, alpha: 0.0).cgColor,
+            ]
+            let alpha: CGFloat = Settings.themeAccentStyle == .white ? 0.055 : 0.105
+            bottomGlow.colors = [
+                BLTheme.accentColor.withAlphaComponent(alpha).cgColor,
+                BLTheme.accentColor.withAlphaComponent(0.0).cgColor,
+            ]
+        }
     }
 
     override func layoutSubviews() {
@@ -275,9 +338,15 @@ final class BLAmbientBackdropView: UIView {
     func updateAmbientColor(_ color: UIColor?) {
         let newColors: [CGColor]
         if let color {
+            let glowAlpha: CGFloat = BLTheme.isLightMode ? 0.14 : 0.11
             newColors = [
-                color.withAlphaComponent(0.11).cgColor,
+                color.withAlphaComponent(glowAlpha).cgColor,
                 color.withAlphaComponent(0.0).cgColor,
+            ]
+        } else if BLTheme.isLightMode {
+            newColors = [
+                UIColor.white.withAlphaComponent(0.75).cgColor,
+                UIColor.white.withAlphaComponent(0.0).cgColor,
             ]
         } else {
             newColors = [

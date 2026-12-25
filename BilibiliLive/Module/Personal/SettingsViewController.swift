@@ -162,6 +162,16 @@ class SettingsViewController: UIViewController {
             }
 
             SectionModel(title: "界面") {
+                Actions(title: "外观模式", message: "切换深色、浅色或跟随 Apple TV 系统外观（切换后自动刷新界面）",
+                        current: Settings.themeAppearanceMode.title,
+                        options: ThemeAppearanceMode.allCases,
+                        optionString: ThemeAppearanceMode.allCases.map({ $0.title }))
+                { mode in
+                    Settings.themeAppearanceMode = mode
+                    NotificationCenter.default.post(name: .themeAccentDidChange, object: nil)
+                    AppDelegate.shared.resetTabBar()
+                }
+
                 Actions(title: "主题与选中高亮色", message: "切换全站选中框、导航栏及高亮配色（即时生效）",
                         current: Settings.themeAccentStyle.title,
                         options: ThemeAccentStyle.allCases,
@@ -504,6 +514,7 @@ class SettingsSwitchCell: BLMotionCollectionViewCell {
         let isOn = value == "开"
         let isOff = value == "关"
         let isWhiteTheme = Settings.themeAccentStyle == .white
+        let isLightMode = BLTheme.isLightMode
 
         if isFocused {
             blurView.contentView.backgroundColor = BLTheme.focusSurface
@@ -512,7 +523,7 @@ class SettingsSwitchCell: BLMotionCollectionViewCell {
             layer.shadowColor = BLTheme.focusGlowColor.cgColor
             layer.shadowOpacity = BLTheme.focusShadowOpacity
             titleLabel.textColor = BLTheme.focusForeground
-            if isWhiteTheme {
+            if isWhiteTheme && !isLightMode {
                 if isOn {
                     badgeView.backgroundColor = UIColor(hex: 0x18181E)
                     descLabel.textColor = .white
@@ -543,14 +554,14 @@ class SettingsSwitchCell: BLMotionCollectionViewCell {
             titleLabel.textColor = BLTheme.textPrimary
             if isOn {
                 badgeView.backgroundColor = isWhiteTheme
-                    ? UIColor.white.withAlphaComponent(0.22)
-                    : BLTheme.accentColor.withAlphaComponent(0.24)
+                    ? BLTheme.accentColor.withAlphaComponent(isLightMode ? 0.14 : 0.22)
+                    : BLTheme.accentColor.withAlphaComponent(isLightMode ? 0.16 : 0.24)
                 descLabel.textColor = BLTheme.accentColor
             } else if isOff {
-                badgeView.backgroundColor = UIColor.white.withAlphaComponent(0.08)
+                badgeView.backgroundColor = BLTheme.hairlineBorder
                 descLabel.textColor = BLTheme.textMuted
             } else {
-                badgeView.backgroundColor = BLTheme.accentCyan.withAlphaComponent(0.18)
+                badgeView.backgroundColor = BLTheme.accentCyan.withAlphaComponent(isLightMode ? 0.14 : 0.18)
                 descLabel.textColor = BLTheme.accentCyan
             }
         }

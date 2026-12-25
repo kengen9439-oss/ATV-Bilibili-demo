@@ -91,7 +91,8 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
     private let infoBlurView: UIVisualEffectView = {
         let effectView = BLTheme.makeGlassView(cornerRadius: 24,
                                                tint: BLTheme.glassTintHUD,
-                                               borderColor: UIColor(white: 1.0, alpha: 0.22))
+                                               borderColor: UIColor(white: 1.0, alpha: 0.22),
+                                               forceDark: true)
         effectView.isUserInteractionEnabled = false
         return effectView
     }()

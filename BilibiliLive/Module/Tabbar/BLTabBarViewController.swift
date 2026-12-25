@@ -31,12 +31,14 @@ class BLTabBarViewController: UITabBarController, UITabBarControllerDelegate {
     private func configureTabBarAppearance() {
         let appearance = UITabBarAppearance()
         appearance.configureWithTransparentBackground()
-        appearance.backgroundEffect = UIBlurEffect(style: .dark)
-        appearance.backgroundColor = UIColor(hex: 0x16161C, alpha: 0.22)
+        appearance.backgroundEffect = UIBlurEffect(style: BLTheme.glassBlurStyle)
+        appearance.backgroundColor = BLTheme.isLightMode
+            ? UIColor(white: 1.0, alpha: 0.56)
+            : UIColor(hex: 0x16161C, alpha: 0.22)
         appearance.shadowColor = .clear
 
         let normalAttrs: [NSAttributedString.Key: Any] = [
-            .foregroundColor: UIColor(white: 1.0, alpha: 0.62),
+            .foregroundColor: BLTheme.textSecondary,
             .font: UIFont.systemFont(ofSize: 30, weight: .medium),
         ]
         let selectedAttrs: [NSAttributedString.Key: Any] = [
@@ -55,7 +57,7 @@ class BLTabBarViewController: UITabBarController, UITabBarControllerDelegate {
         ]
         for item in itemAppearances {
             item.normal.titleTextAttributes = normalAttrs
-            item.normal.iconColor = UIColor(white: 1.0, alpha: 0.62)
+            item.normal.iconColor = BLTheme.textSecondary
             item.selected.titleTextAttributes = selectedAttrs
             item.selected.iconColor = BLTheme.accentColor
             item.focused.titleTextAttributes = focusedAttrs
@@ -82,6 +84,7 @@ class BLTabBarViewController: UITabBarController, UITabBarControllerDelegate {
     }
 
     @objc private func handleThemeAccentDidChange() {
+        view.backgroundColor = BLTheme.canvasBase
         configureTabBarAppearance()
     }
 

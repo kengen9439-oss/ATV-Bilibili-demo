@@ -62,11 +62,12 @@ class DebugPlugin: NSObject, CommonPlayerPlugin {
         if debugContainer == nil {
             let glass = BLTheme.makeGlassView(cornerRadius: 16,
                                               tint: BLTheme.glassTintHUD,
-                                              borderColor: BLTheme.glassRim)
+                                              borderColor: UIColor(white: 1.0, alpha: 0.20),
+                                              forceDark: true)
             glass.isUserInteractionEnabled = false
             let label = UILabel()
             label.backgroundColor = .clear
-            label.textColor = BLTheme.textPrimary
+            label.textColor = .white
             label.numberOfLines = 0
             label.font = UIFont.monospacedSystemFont(ofSize: 22, weight: .regular)
             glass.contentView.addSubview(label)

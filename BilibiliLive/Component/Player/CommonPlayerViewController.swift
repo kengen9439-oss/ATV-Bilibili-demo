@@ -41,7 +41,7 @@ class CommonPlayerViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = BLTheme.canvasBase
+        view.backgroundColor = .black
         addChild(playerVC)
         view.addSubview(playerVC.view)
         playerVC.didMove(toParent: self)
@@ -166,7 +166,8 @@ class CommonPlayerViewController: UIViewController {
         guard initialLoadingOverlay == nil else { return }
         let blurView = BLTheme.makeGlassView(cornerRadius: 22,
                                              tint: BLTheme.glassTintHUD,
-                                             borderColor: BLTheme.glassRimStrong)
+                                             borderColor: UIColor(white: 1.0, alpha: 0.24),
+                                             forceDark: true)
         blurView.isUserInteractionEnabled = false
 
         let spinner = UIActivityIndicatorView(style: .large)
@@ -176,7 +177,7 @@ class CommonPlayerViewController: UIViewController {
         let label = UILabel()
         label.text = "正在加载视频..."
         label.font = .systemFont(ofSize: 28, weight: .medium)
-        label.textColor = BLTheme.textPrimary
+        label.textColor = .white
 
         let stack = UIStackView(arrangedSubviews: [spinner, label])
         stack.axis = .horizontal

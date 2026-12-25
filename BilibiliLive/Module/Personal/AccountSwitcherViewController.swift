@@ -7,7 +7,7 @@ final class AccountSwitcherViewController: UIViewController {
         case actions
     }
 
-    private let containerView = UIVisualEffectView(effect: UIBlurEffect(style: .dark))
+    private let containerView = UIVisualEffectView(effect: UIBlurEffect(style: BLTheme.glassBlurStyle))
     private let titleLabel = UILabel()
     private let subtitleLabel = UILabel()
     private let closeButton = UIButton(type: .system)
@@ -52,7 +52,7 @@ final class AccountSwitcherViewController: UIViewController {
     }
 
     private func setupContainer() {
-        containerView.contentView.backgroundColor = BLTheme.glassTintHUD
+        containerView.contentView.backgroundColor = BLTheme.glassTintSubtle
         containerView.clipsToBounds = true
         containerView.layer.cornerRadius = 36
         containerView.layer.cornerCurve = .continuous
@@ -72,16 +72,16 @@ final class AccountSwitcherViewController: UIViewController {
         let contentView = containerView.contentView
         titleLabel.text = "账号管理"
         titleLabel.font = UIFont.systemFont(ofSize: 48, weight: .semibold)
-        titleLabel.textColor = .white
+        titleLabel.textColor = BLTheme.textPrimary
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
         subtitleLabel.text = "快速切换登录账号或添加新的账号"
         subtitleLabel.font = UIFont.systemFont(ofSize: 26, weight: .regular)
-        subtitleLabel.textColor = UIColor.white.withAlphaComponent(0.8)
+        subtitleLabel.textColor = BLTheme.textSecondary
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
 
         closeButton.setTitle("关闭", for: .normal)
-        closeButton.setTitleColor(.white, for: .normal)
+        closeButton.setTitleColor(BLTheme.textPrimary, for: .normal)
         closeButton.titleLabel?.font = UIFont.systemFont(ofSize: 30, weight: .medium)
         closeButton.translatesAutoresizingMaskIntoConstraints = false
         closeButton.addTarget(self, action: #selector(closeTapped), for: .primaryActionTriggered)
@@ -232,7 +232,7 @@ private final class AccountSwitcherCell: UICollectionViewCell {
 
         nameLabel.translatesAutoresizingMaskIntoConstraints = false
         nameLabel.font = UIFont.systemFont(ofSize: 30, weight: .medium)
-        nameLabel.textColor = .white
+        nameLabel.textColor = BLTheme.textPrimary
         nameLabel.textAlignment = .center
         nameLabel.numberOfLines = 2
 
@@ -334,7 +334,7 @@ private final class AccountSwitcherAddCell: UICollectionViewCell {
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.text = "添加账号"
         titleLabel.font = UIFont.systemFont(ofSize: 30, weight: .medium)
-        titleLabel.textColor = .white
+        titleLabel.textColor = BLTheme.textPrimary
         titleLabel.textAlignment = .center
 
         background.contentView.addSubview(iconView)

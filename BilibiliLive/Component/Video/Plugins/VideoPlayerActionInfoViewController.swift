@@ -29,11 +29,11 @@ final class VideoPlayerInfoActionCell: BLMotionCollectionViewCell {
         scaleFactor = 1.08
         contentView.addSubview(blurView)
         blurView.translatesAutoresizingMaskIntoConstraints = false
-        blurView.contentView.backgroundColor = BLTheme.glassTintSubtle
+        blurView.contentView.backgroundColor = BLTheme.glassTintHUD
         blurView.layer.cornerRadius = 18
         blurView.layer.cornerCurve = .continuous
         blurView.layer.borderWidth = 1
-        blurView.layer.borderColor = BLTheme.glassRim.cgColor
+        blurView.layer.borderColor = UIColor(white: 1.0, alpha: 0.16).cgColor
         blurView.clipsToBounds = true
 
         focusedBackgroundView.backgroundColor = .white
@@ -108,7 +108,7 @@ final class VideoPlayerInfoActionCell: BLMotionCollectionViewCell {
         titleLabel.textColor = foregroundColor
         valueLabel.textColor = isFocused ? BLTheme.focusSecondaryForeground : UIColor.white.withAlphaComponent(0.8)
         blurView.layer.borderWidth = isFocused ? 2.0 : 1.0
-        blurView.layer.borderColor = isFocused ? BLTheme.focusBorder.cgColor : BLTheme.glassRim.cgColor
+        blurView.layer.borderColor = isFocused ? BLTheme.focusBorder.cgColor : UIColor(white: 1.0, alpha: 0.16).cgColor
         layer.shadowColor = isFocused ? BLTheme.focusGlowColor.cgColor : UIColor.black.cgColor
         layer.shadowOpacity = isFocused ? BLTheme.focusShadowOpacity : 0
     }

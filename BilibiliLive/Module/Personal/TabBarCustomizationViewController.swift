@@ -28,7 +28,7 @@ class TabBarCustomizationViewController: UIViewController {
     private let hintLabel: UILabel = {
         let label = UILabel()
         label.font = .preferredFont(forTextStyle: .footnote)
-        label.textColor = UIColor.white
+        label.textColor = BLTheme.textSecondary
         return label
     }()
 
@@ -36,7 +36,7 @@ class TabBarCustomizationViewController: UIViewController {
         let button = BLCustomTextButton()
         button.title = "恢复默认"
         button.titleFont = .systemFont(ofSize: 30, weight: .semibold)
-        button.titleColor = UIColor.white
+        button.titleColor = BLTheme.textPrimary
         return button
     }()
 
@@ -477,7 +477,7 @@ class TabBarSectionHeaderView: UICollectionReusableView {
     let label: UILabel = {
         let l = UILabel()
         l.font = .systemFont(ofSize: 30, weight: .bold)
-        l.textColor = .white
+        l.textColor = BLTheme.textPrimary
         return l
     }()
 

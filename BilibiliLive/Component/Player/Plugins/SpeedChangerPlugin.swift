@@ -53,11 +53,12 @@ class SpeedChangerPlugin: NSObject, CommonPlayerPlugin {
         if notifyContainer == nil {
             let glass = BLTheme.makeGlassView(cornerRadius: 18,
                                               tint: BLTheme.glassTintHUD,
-                                              borderColor: BLTheme.glassRimStrong)
+                                              borderColor: UIColor(white: 1.0, alpha: 0.24),
+                                              forceDark: true)
             glass.isUserInteractionEnabled = false
             let label = UILabel()
             label.backgroundColor = .clear
-            label.textColor = BLTheme.textPrimary
+            label.textColor = .white
             label.numberOfLines = 0
             label.font = UIFont.systemFont(ofSize: 26, weight: .medium)
             label.textAlignment = .center

@@ -145,7 +145,8 @@ extension DanmuViewPlugin: CommonPlayerPlugin {
         if toastView == nil {
             let glass = BLTheme.makeGlassView(cornerRadius: 18,
                                               tint: BLTheme.glassTintHUD,
-                                              borderColor: BLTheme.accentColor.withAlphaComponent(0.65))
+                                              borderColor: BLTheme.accentColor.withAlphaComponent(0.65),
+                                              forceDark: true)
             glass.isUserInteractionEnabled = false
             glass.alpha = 0
             let label = UILabel()

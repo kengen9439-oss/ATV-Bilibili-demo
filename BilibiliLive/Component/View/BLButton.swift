@@ -87,10 +87,10 @@ class BLCustomButton: BLButton {
         if isFocused {
             imageView.image = highLightImage ?? getImage()
             imageView.tintColor = BLTheme.focusForeground
-            titleLabel.textColor = .white
+            titleLabel.textColor = BLTheme.textPrimary
         } else {
             imageView.image = getImage()
-            imageView.tintColor = isOn ? BLTheme.accentColor : .white
+            imageView.tintColor = isOn ? BLTheme.accentColor : BLTheme.textPrimary
             titleLabel.textColor = isOn ? BLTheme.accentColor : titleColor
         }
     }
@@ -111,7 +111,7 @@ class BLCustomTextButton: BLButton {
         didSet { titleLabel.text = title }
     }
 
-    @IBInspectable var titleColor: UIColor = .white {
+    @IBInspectable var titleColor: UIColor = BLTheme.textPrimary {
         didSet { titleLabel.textColor = titleColor }
     }
 
@@ -145,7 +145,7 @@ class BLCustomTextButton: BLButton {
 
 class BLButton: UIControl {
     private var motionEffect: UIInterpolatingMotionEffect!
-    fileprivate let effectView = UIVisualEffectView(effect: UIBlurEffect(style: .dark))
+    fileprivate let effectView = UIVisualEffectView(effect: UIBlurEffect(style: BLTheme.glassBlurStyle))
     private let selectedWhiteView = UIView()
 
     var onPrimaryAction: ((BLButton) -> Void)?

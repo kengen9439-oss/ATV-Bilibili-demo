@@ -93,7 +93,7 @@ class BLSettingLineCollectionViewCell: BLMotionCollectionViewCell {
             blurView.contentView.backgroundColor = BLTheme.selectedTintFill
             blurView.layer.borderWidth = 1.2
             blurView.layer.borderColor = BLTheme.selectedTintBorder.cgColor
-            titleLabel.textColor = .white
+            titleLabel.textColor = BLTheme.textPrimary
             titleLabel.font = UIFont.systemFont(ofSize: 30, weight: .semibold)
             indicatorBar.alpha = 1
             indicatorBar.backgroundColor = BLTheme.accentColor
@@ -101,7 +101,7 @@ class BLSettingLineCollectionViewCell: BLMotionCollectionViewCell {
         } else {
             blurView.contentView.backgroundColor = BLTheme.glassTintSubtle
             blurView.layer.borderWidth = 1
-            blurView.layer.borderColor = UIColor(white: 1.0, alpha: 0.09).cgColor
+            blurView.layer.borderColor = BLTheme.hairlineBorder.cgColor
             titleLabel.textColor = BLTheme.textSecondary
             titleLabel.font = UIFont.systemFont(ofSize: 30, weight: .medium)
             indicatorBar.alpha = 0
