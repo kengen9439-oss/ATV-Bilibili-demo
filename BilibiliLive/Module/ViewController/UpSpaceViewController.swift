@@ -21,11 +21,13 @@ class UpSpaceViewController: StandardVideoCollectionViewController<ApiRequest.Up
 
     override func setupCollectionView() {
         super.setupCollectionView()
+        view.backgroundColor = BLTheme.canvasBase
+        BLTheme.installBackdrop(on: view)
         setupBlockedMessageLabel()
         collectionVC.showHeader = true
         collectionVC.customHeaderConfig = FeedHeaderConfig(
             viewType: UpSpaceTitleSupplementaryView.self,
-            estimatedHeight: 80
+            estimatedHeight: 156
         ) { [weak self] headerView, indexPath in
             headerView.nameLabel.text = self?.info?.name ?? "-"
             headerView.despLabel.text = self?.info?.sign ?? "-"

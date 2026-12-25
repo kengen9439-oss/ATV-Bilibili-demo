@@ -89,14 +89,10 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
     }()
 
     private let infoBlurView: UIVisualEffectView = {
-        let effectView = UIVisualEffectView(effect: UIBlurEffect(style: .dark))
+        let effectView = BLTheme.makeGlassView(cornerRadius: 24,
+                                               tint: BLTheme.glassTintHUD,
+                                               borderColor: UIColor(white: 1.0, alpha: 0.22))
         effectView.isUserInteractionEnabled = false
-        effectView.contentView.backgroundColor = UIColor(hex: 0x0C0C10, alpha: 0.52)
-        effectView.layer.cornerRadius = 24
-        effectView.layer.cornerCurve = .continuous
-        effectView.layer.borderWidth = 1
-        effectView.layer.borderColor = UIColor(white: 1.0, alpha: 0.14).cgColor
-        effectView.clipsToBounds = true
         return effectView
     }()
 
@@ -441,8 +437,8 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
     private func installGradientLayers() {
         if leftGradientScrimView.layer.sublayers?.first(where: { $0 is CAGradientLayer }) == nil {
             let leftGradient = CAGradientLayer()
-            leftGradient.colors = [UIColor.black.withAlphaComponent(0.68).cgColor,
-                                   UIColor.black.withAlphaComponent(0.25).cgColor,
+            leftGradient.colors = [UIColor.black.withAlphaComponent(0.44).cgColor,
+                                   UIColor.black.withAlphaComponent(0.14).cgColor,
                                    UIColor.black.withAlphaComponent(0.0).cgColor]
             leftGradient.locations = [0.0, 0.55, 1.0]
             leftGradient.startPoint = CGPoint(x: 0, y: 0.5)
@@ -456,7 +452,7 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
         if bottomGradientScrimView.layer.sublayers?.first(where: { $0 is CAGradientLayer }) == nil {
             let bottomGradient = CAGradientLayer()
             bottomGradient.colors = [UIColor.black.withAlphaComponent(0.0).cgColor,
-                                     UIColor.black.withAlphaComponent(0.72).cgColor]
+                                     UIColor.black.withAlphaComponent(0.46).cgColor]
             bottomGradient.startPoint = CGPoint(x: 0.5, y: 0)
             bottomGradient.endPoint = CGPoint(x: 0.5, y: 1)
             bottomGradientScrimView.layer.insertSublayer(bottomGradient, at: 0)

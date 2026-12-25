@@ -36,11 +36,16 @@ class BLTextOnlyCollectionViewCell: BLMotionCollectionViewCell {
         titleLabel.textAlignment = .center
         titleLabel.numberOfLines = 2
         titleLabel.font = UIFont.systemFont(ofSize: 26, weight: .medium)
+        effectView.contentView.backgroundColor = BLTheme.glassTintSubtle
         effectView.layer.cornerRadius = 16
         effectView.layer.cornerCurve = .continuous
         effectView.layer.borderWidth = 1
-        effectView.layer.borderColor = BLTheme.hairlineBorder.cgColor
+        effectView.layer.borderColor = BLTheme.glassRim.cgColor
         effectView.clipsToBounds = true
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOffset = CGSize(width: 0, height: 10)
+        layer.shadowRadius = 18
+        layer.shadowOpacity = 0
     }
 
     override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
@@ -49,8 +54,9 @@ class BLTextOnlyCollectionViewCell: BLMotionCollectionViewCell {
             self.selectedWhiteView.isHidden = !self.isFocused
             self.titleLabel.textColor = self.isFocused ? BLTheme.textOnLight : BLTheme.textPrimary
             self.effectView.layer.borderColor = self.isFocused
-                ? BLTheme.accentPink.withAlphaComponent(0.85).cgColor
-                : BLTheme.hairlineBorder.cgColor
+                ? BLTheme.focusBorder.cgColor
+                : BLTheme.glassRim.cgColor
+            self.layer.shadowOpacity = self.isFocused ? 0.35 : 0
         }
     }
 }

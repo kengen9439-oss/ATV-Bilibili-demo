@@ -164,14 +164,10 @@ class CommonPlayerViewController: UIViewController {
 
     private func setupInitialLoadingOverlay() {
         guard initialLoadingOverlay == nil else { return }
-        let blurView = UIVisualEffectView(effect: UIBlurEffect(style: .dark))
+        let blurView = BLTheme.makeGlassView(cornerRadius: 22,
+                                             tint: BLTheme.glassTintHUD,
+                                             borderColor: BLTheme.glassRimStrong)
         blurView.isUserInteractionEnabled = false
-        blurView.contentView.backgroundColor = BLTheme.sidebarPanelFill
-        blurView.layer.cornerRadius = 22
-        blurView.layer.cornerCurve = .continuous
-        blurView.clipsToBounds = true
-        blurView.layer.borderWidth = 1
-        blurView.layer.borderColor = BLTheme.hairlineBorder.cgColor
 
         let spinner = UIActivityIndicatorView(style: .large)
         spinner.color = BLTheme.accentPink

@@ -113,10 +113,19 @@ class LiveDanmuHistoryViewController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = .clear
 
+        panel.contentView.backgroundColor = BLTheme.glassTintHUD
         view.addSubview(panel)
         panel.snp.makeConstraints { make in
             make.top.bottom.trailing.equalToSuperview()
             make.width.equalTo(Self.panelWidth)
+        }
+
+        let leftHairline = UIView()
+        leftHairline.backgroundColor = UIColor(white: 1.0, alpha: 0.14)
+        panel.contentView.addSubview(leftHairline)
+        leftHairline.snp.makeConstraints { make in
+            make.leading.top.bottom.equalToSuperview()
+            make.width.equalTo(1)
         }
 
         titleLabel.font = .systemFont(ofSize: 38, weight: .bold)

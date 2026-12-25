@@ -34,6 +34,7 @@ extension TitleSupplementaryView {
             make.trailing.equalToSuperview()
             make.bottom.equalToSuperview()
         }
-        label.font = UIFont.preferredFont(forTextStyle: .title3)
+        label.textColor = BLTheme.textPrimary
+        label.font = UIFont.systemFont(ofSize: 34, weight: .bold)
     }
 }

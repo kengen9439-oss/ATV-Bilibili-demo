@@ -242,7 +242,7 @@ actor MediaRangeDownloader {
     private let maxConcurrentPerMedia = 4
     private let maxBufferedBytes: Int64 = 4 * 1024 * 1024
     private let maxRetriesPerSubrange = 2
-    private let hedgingDelayNanoseconds: UInt64 = 1_000_000_000 // 1s
+    private let hedgingDelayNanoseconds: UInt64 = 650_000_000 // 650ms
     private let singleRequestMemoryCap: Int64 = 16 * 1024 * 1024
     /// 跨 CDN 等价性采样长度：候选 host 首次参与拼接前，与参照源比对该字节数。
     /// 有界（每 host 每媒体一次），新鲜度由调用方轮转保证。
@@ -265,8 +265,8 @@ actor MediaRangeDownloader {
     private var activeHostCounts = [String: Int]()
     private var downgradedToDirect = false
     /// AIMD 自适应并发上限：成功且无竞速/失败时 +1，失败时减半；
-    /// 范围 [1, maxConcurrentPerMedia]，初始 2。仅调节并发数，不共享 CDN 排名。
-    private var adaptiveConcurrency = 2
+    /// 范围 [1, maxConcurrentPerMedia]，初始 3。仅调节并发数，不共享 CDN 排名。
+    private var adaptiveConcurrency = 3
     /// 已通过跨 CDN 等价性采样的 host（本媒体流内有效）。未采样 host 的字节
     /// 不得参与拼接，防止不同版本内容混入同一 Range 解码。
     private var equivalenceVerifiedHosts = Set<String>()
@@ -278,6 +278,7 @@ actor MediaRangeDownloader {
     /// 锚点过期标记：一旦确认过期则永久丢弃，转双边采样。
     private var anchorDiscarded = false
 
+    private let sessionDispatcher = RangeSessionDispatcher()
     private var session: URLSession?
 
     init(candidates: [String], referer: String, userAgent: String = Keys.userAgent, mode: MediaTransportMode = .accelerated) {
@@ -384,9 +385,13 @@ actor MediaRangeDownloader {
 
     /// 设置 SIDX 信任锚点（播放列表生成时调用，幂等覆盖同一值）。
     /// 锚点仅用于等价性验证的参照，不参与媒体数据交付。
-    func setTrustAnchor(range: MediaByteRange, bytes: Data) {
+    /// 若提供了取回该锚点的 verifiedHost，直接视为已验证，省去首包额外采样 RTT。
+    func setTrustAnchor(range: MediaByteRange, bytes: Data, verifiedHost: String? = nil) {
         if trustAnchor == nil {
             trustAnchor = (range, bytes)
+        }
+        if let verifiedHost, !verifiedHost.isEmpty {
+            equivalenceVerifiedHosts.insert(verifiedHost)
         }
     }
 
@@ -976,124 +981,88 @@ actor MediaRangeDownloader {
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         request.timeoutInterval = 15
 
-        let startDate = Date()
-        let (asyncBytes, response): (URLSession.AsyncBytes, URLResponse)
+        let result: ChunkFetchResult
         do {
-            (asyncBytes, response) = try await session.bytes(for: request)
+            result = try await sessionDispatcher.fetch(
+                session: session,
+                request: request,
+                expectedRange: subrange,
+                knownTotal: knownTotalLength
+            )
+        } catch let failure as ChunkFetchFailure {
+            switch failure {
+            case let .cancelled(partialBytes):
+                if partialBytes > 0 {
+                    addExtra(partialBytes)
+                }
+                throw CancellationError()
+            case let .upstream(status):
+                if status == -1 {
+                    recordFailure(host: host, category: .network(NSError(domain: "cdn", code: -1)))
+                } else {
+                    recordFailure(host: host, category: classify(error: nil, status: status))
+                    if status == 403 || status == 404 || status == 416 {
+                        // 403/404/416 分类，避免无限重复同一无效候选
+                        isolateSingle(host: host)
+                    }
+                }
+                throw MediaRangeError.upstream(status: status)
+            case let .mismatch(isolateHost):
+                recordFailure(host: host, category: .mismatch)
+                if isolateHost {
+                    isolateSingle(host: host)
+                }
+                throw MediaRangeError.mismatch
+            case let .unsatisfiable(total):
+                recordFailure(host: host, category: .mismatch)
+                throw MediaRangeError.unsatisfiable(total: total)
+            case let .overflow(partialBytes):
+                addExtra(partialBytes)
+                recordFailure(host: host, category: .mismatch)
+                throw MediaRangeError.mismatch
+            case let .interrupted(partialBytes):
+                addExtra(partialBytes)
+                recordFailure(host: host, category: .truncated)
+                throw MediaRangeError.truncated
+            case let .truncated(partialBytes):
+                if partialBytes > 0 {
+                    addExtra(partialBytes)
+                }
+                recordFailure(host: host, category: .truncated)
+                throw MediaRangeError.truncated
+            case let .network(error):
+                recordFailure(host: host, category: classify(error: error, status: nil))
+                throw error
+            }
         } catch is CancellationError {
             throw CancellationError()
-        } catch let error as URLError where error.code == .cancelled {
-            throw CancellationError()
         } catch {
-            await recordFailure(host: host, category: classify(error: error, status: nil))
+            recordFailure(host: host, category: classify(error: error, status: nil))
             throw error
         }
-        // TTFB：首字节（响应头）到达耗时
-        let ttfb = Date().timeIntervalSince(startDate)
-        guard let http = response as? HTTPURLResponse else {
-            await recordFailure(host: host, category: .network(NSError(domain: "cdn", code: -1)))
-            throw MediaRangeError.upstream(status: -1)
-        }
-        // 取消不计入失败：调用方已取消时直接退出
-        if Task.isCancelled {
-            throw CancellationError()
-        }
-        guard http.statusCode == 206 else {
-            await recordFailure(host: host, category: classify(error: nil, status: http.statusCode))
-            if http.statusCode == 403 || http.statusCode == 404 || http.statusCode == 416 {
-                // 403/404/416 分类，避免无限重复同一无效候选
-                await isolateSingle(host: host)
-            }
-            throw MediaRangeError.upstream(status: http.statusCode)
-        }
-        // Content-Range 校验
-        guard let contentRangeValue = http.value(forHTTPHeaderField: "Content-Range"),
-              let parsed = MediaRangeParsing.parseContentRange(contentRangeValue)
-        else {
-            // 200 或缺失 Content-Range：拒绝不正确响应，不交付
-            await recordFailure(host: host, category: .mismatch)
-            throw MediaRangeError.mismatch
-        }
-        guard parsed.range == subrange else {
-            await recordFailure(host: host, category: .mismatch)
-            await isolateSingle(host: host)
-            throw MediaRangeError.mismatch
-        }
-        if let total = parsed.total {
+
+        // 并发子请求期间 knownTotalLength 可能已被其他分块写入，此处再次校验一致性。
+        if let total = result.total {
             if let known = knownTotalLength, known != total {
-                await recordFailure(host: host, category: .mismatch)
-                await isolateSingle(host: host)
+                addExtra(Int64(result.data.count))
+                recordFailure(host: host, category: .mismatch)
+                isolateSingle(host: host)
                 throw MediaRangeError.mismatch
             }
             knownTotalLength = total
-            // 区间不得超出总长
             if subrange.end >= total {
-                await recordFailure(host: host, category: .mismatch)
+                addExtra(Int64(result.data.count))
+                recordFailure(host: host, category: .mismatch)
                 throw MediaRangeError.unsatisfiable(total: total)
             }
         }
-        // 读取响应体。逐字节循环放在 nonisolated 函数中执行：若在 actor 内迭代，
-        // 每个字节都要切回 actor 执行器，且所有并发子请求在同一 actor 上串行，
-        // 吞吐会被压到个位数 Mbps（Apple TV 上实测约 1Mbps），并连锁触发 1s 竞速与重复下载。
-        let data: Data
-        do {
-            data = try await Self.readBody(asyncBytes, expectedLength: subrange.length)
-        } catch let error as BodyReadError {
-            // 被取消/中断前已传输的字节计入 extra（上游流量真实发生但未交付），
-            // 保证诊断的冗余比例可信；取消本身不计入 CDN 健康失败。
-            addExtra(error.partialBytes)
-            switch error.reason {
-            case .cancelled:
-                throw CancellationError()
-            case .overflow:
-                await recordFailure(host: host, category: .mismatch)
-                throw MediaRangeError.mismatch
-            case .interrupted:
-                await recordFailure(host: host, category: .truncated)
-                throw MediaRangeError.truncated
-            }
-        }
-        // 实际数据长度校验
-        guard Int64(data.count) == subrange.length else {
-            await recordFailure(host: host, category: .truncated)
+
+        guard Int64(result.data.count) == subrange.length else {
+            recordFailure(host: host, category: .truncated)
             throw MediaRangeError.truncated
         }
-        let transferTime = Date().timeIntervalSince(startDate)
-        await recordSuccess(host: host, bytes: Int64(data.count), ttfb: ttfb, transferTime: transferTime)
-        return data
-    }
-
-    private struct BodyReadError: Error {
-        enum Reason { case cancelled, overflow, interrupted }
-        let reason: Reason
-        let partialBytes: Int64
-    }
-
-    /// 在 actor 之外收集响应体，避免逐字节的 actor 跳转与并发子请求串行化。
-    /// 取消检查按 64KiB 粒度进行；超长立即判为 mismatch。
-    private nonisolated static func readBody(_ bytes: URLSession.AsyncBytes, expectedLength: Int64) async throws -> Data {
-        var data = Data()
-        data.reserveCapacity(Int(expectedLength))
-        do {
-            for try await byte in bytes {
-                data.append(byte)
-                if Int64(data.count) > expectedLength {
-                    throw BodyReadError(reason: .overflow, partialBytes: Int64(data.count))
-                }
-                if data.count & 0xFFFF == 0, Task.isCancelled {
-                    throw BodyReadError(reason: .cancelled, partialBytes: Int64(data.count))
-                }
-            }
-        } catch let error as BodyReadError {
-            throw error
-        } catch {
-            let reason: BodyReadError.Reason = Task.isCancelled || error is CancellationError ? .cancelled : .interrupted
-            throw BodyReadError(reason: reason, partialBytes: Int64(data.count))
-        }
-        if Task.isCancelled {
-            throw BodyReadError(reason: .cancelled, partialBytes: Int64(data.count))
-        }
-        return data
+        recordSuccess(host: host, bytes: Int64(result.data.count), ttfb: result.ttfb, transferTime: result.transferTime)
+        return result.data
     }
 
     /// 有界等待预算许可。超时不再无许可通行，而是抛 budgetExhausted，
@@ -1120,7 +1089,7 @@ actor MediaRangeDownloader {
         config.timeoutIntervalForResource = 30
         config.httpMaximumConnectionsPerHost = 4
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        let created = URLSession(configuration: config)
+        let created = URLSession(configuration: config, delegate: sessionDispatcher, delegateQueue: nil)
         session = created
         return created
     }
@@ -1177,5 +1146,262 @@ actor MediaRangeDownloader {
         }
         if error is CancellationError { return .cancelled }
         return .network(error ?? NSError(domain: "cdn", code: -1))
+    }
+}
+
+// MARK: - 块级 URLSessionDataDelegate 调度器
+
+private struct ChunkFetchResult: Sendable {
+    let data: Data
+    let ttfb: TimeInterval
+    let transferTime: TimeInterval
+    let total: Int64?
+}
+
+private enum ChunkFetchFailure: Error, Sendable {
+    case cancelled(partialBytes: Int64)
+    case upstream(status: Int)
+    case mismatch(isolateHost: Bool)
+    case unsatisfiable(total: Int64?)
+    case overflow(partialBytes: Int64)
+    case interrupted(partialBytes: Int64)
+    case truncated(partialBytes: Int64)
+    case network(Error)
+}
+
+/// 按系统网络分块直接追加 Data，取代逐字节 AsyncBytes 迭代，同时保持 Keep-Alive 连接池复用。
+/// 每个 task 的 continuation 通过锁内移出表确保有且仅有一次 resume。
+private final class RangeSessionDispatcher: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private final class TaskHandle: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelled = false
+        private var taskId: Int?
+        private weak var dispatcher: RangeSessionDispatcher?
+
+        func attach(taskId: Int, dispatcher: RangeSessionDispatcher) -> Bool {
+            lock.lock()
+            if cancelled {
+                lock.unlock()
+                return false
+            }
+            self.taskId = taskId
+            self.dispatcher = dispatcher
+            lock.unlock()
+            return true
+        }
+
+        func cancel() {
+            lock.lock()
+            if cancelled {
+                lock.unlock()
+                return
+            }
+            cancelled = true
+            let id = taskId
+            let disp = dispatcher
+            lock.unlock()
+            if let id, let disp {
+                disp.cancelTask(id: id)
+            }
+        }
+    }
+
+    private final class FetchState {
+        let expectedRange: MediaByteRange
+        let knownTotal: Int64?
+        let startDate: Date
+        let continuation: CheckedContinuation<ChunkFetchResult, Error>
+        var task: URLSessionDataTask?
+        var ttfb: TimeInterval = 0
+        var total: Int64?
+        var buffer = Data()
+        var receivedResponse = false
+
+        init(expectedRange: MediaByteRange,
+             knownTotal: Int64?,
+             startDate: Date,
+             continuation: CheckedContinuation<ChunkFetchResult, Error>)
+        {
+            self.expectedRange = expectedRange
+            self.knownTotal = knownTotal
+            self.startDate = startDate
+            self.continuation = continuation
+        }
+    }
+
+    private let lock = NSLock()
+    private var states = [Int: FetchState]()
+
+    func fetch(session: URLSession,
+               request: URLRequest,
+               expectedRange: MediaByteRange,
+               knownTotal: Int64?) async throws -> ChunkFetchResult
+    {
+        try Task.checkCancellation()
+        let handle = TaskHandle()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let task = session.dataTask(with: request)
+                let taskId = task.taskIdentifier
+                let state = FetchState(expectedRange: expectedRange,
+                                       knownTotal: knownTotal,
+                                       startDate: Date(),
+                                       continuation: continuation)
+                state.task = task
+                lock.lock()
+                states[taskId] = state
+                lock.unlock()
+
+                if handle.attach(taskId: taskId, dispatcher: self) {
+                    task.resume()
+                } else {
+                    if let removed = removeState(taskId: taskId) {
+                        removed.continuation.resume(throwing: ChunkFetchFailure.cancelled(partialBytes: 0))
+                    }
+                    task.cancel()
+                }
+            }
+        } onCancel: {
+            handle.cancel()
+        }
+    }
+
+    private func cancelTask(id: Int) {
+        guard let state = removeState(taskId: id) else { return }
+        let partial = Int64(state.buffer.count)
+        state.task?.cancel()
+        state.continuation.resume(throwing: ChunkFetchFailure.cancelled(partialBytes: partial))
+    }
+
+    private func removeState(taskId: Int) -> FetchState? {
+        lock.lock()
+        defer { lock.unlock() }
+        return states.removeValue(forKey: taskId)
+    }
+
+    private func finish(taskId: Int, result: Result<ChunkFetchResult, Error>) {
+        guard let state = removeState(taskId: taskId) else { return }
+        switch result {
+        case let .success(value):
+            state.continuation.resume(returning: value)
+        case let .failure(error):
+            state.continuation.resume(throwing: error)
+        }
+    }
+
+    func urlSession(_: URLSession,
+                    dataTask: URLSessionDataTask,
+                    didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void)
+    {
+        let taskId = dataTask.taskIdentifier
+        lock.lock()
+        guard let state = states[taskId] else {
+            lock.unlock()
+            completionHandler(.cancel)
+            return
+        }
+        let ttfb = Date().timeIntervalSince(state.startDate)
+        state.ttfb = ttfb
+        state.receivedResponse = true
+        let expectedRange = state.expectedRange
+        let knownTotal = state.knownTotal
+        lock.unlock()
+
+        guard let http = response as? HTTPURLResponse else {
+            finish(taskId: taskId, result: .failure(ChunkFetchFailure.upstream(status: -1)))
+            completionHandler(.cancel)
+            return
+        }
+        guard http.statusCode == 206 else {
+            finish(taskId: taskId, result: .failure(ChunkFetchFailure.upstream(status: http.statusCode)))
+            completionHandler(.cancel)
+            return
+        }
+        guard let contentRangeValue = http.value(forHTTPHeaderField: "Content-Range"),
+              let parsed = MediaRangeParsing.parseContentRange(contentRangeValue)
+        else {
+            finish(taskId: taskId, result: .failure(ChunkFetchFailure.mismatch(isolateHost: false)))
+            completionHandler(.cancel)
+            return
+        }
+        guard parsed.range == expectedRange else {
+            finish(taskId: taskId, result: .failure(ChunkFetchFailure.mismatch(isolateHost: true)))
+            completionHandler(.cancel)
+            return
+        }
+        if let total = parsed.total {
+            if let known = knownTotal, known != total {
+                finish(taskId: taskId, result: .failure(ChunkFetchFailure.mismatch(isolateHost: true)))
+                completionHandler(.cancel)
+                return
+            }
+            if expectedRange.end >= total {
+                finish(taskId: taskId, result: .failure(ChunkFetchFailure.unsatisfiable(total: total)))
+                completionHandler(.cancel)
+                return
+            }
+        }
+
+        lock.lock()
+        if let live = states[taskId] {
+            live.total = parsed.total
+            live.buffer.reserveCapacity(Int(expectedRange.length))
+            lock.unlock()
+            completionHandler(.allow)
+        } else {
+            lock.unlock()
+            completionHandler(.cancel)
+        }
+    }
+
+    func urlSession(_: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let taskId = dataTask.taskIdentifier
+        lock.lock()
+        guard let state = states[taskId] else {
+            lock.unlock()
+            return
+        }
+        state.buffer.append(data)
+        let currentCount = Int64(state.buffer.count)
+        let expectedLength = state.expectedRange.length
+        if currentCount > expectedLength {
+            states.removeValue(forKey: taskId)
+            lock.unlock()
+            dataTask.cancel()
+            state.continuation.resume(throwing: ChunkFetchFailure.overflow(partialBytes: currentCount))
+            return
+        }
+        lock.unlock()
+    }
+
+    func urlSession(_: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let taskId = task.taskIdentifier
+        guard let state = removeState(taskId: taskId) else { return }
+        let partial = Int64(state.buffer.count)
+        if let error {
+            if let urlError = error as? URLError, urlError.code == .cancelled {
+                state.continuation.resume(throwing: ChunkFetchFailure.cancelled(partialBytes: partial))
+            } else if partial > 0 {
+                state.continuation.resume(throwing: ChunkFetchFailure.interrupted(partialBytes: partial))
+            } else {
+                state.continuation.resume(throwing: ChunkFetchFailure.network(error))
+            }
+            return
+        }
+        guard state.receivedResponse else {
+            state.continuation.resume(throwing: ChunkFetchFailure.upstream(status: -1))
+            return
+        }
+        guard partial == state.expectedRange.length else {
+            state.continuation.resume(throwing: ChunkFetchFailure.truncated(partialBytes: partial))
+            return
+        }
+        let transferTime = Date().timeIntervalSince(state.startDate)
+        let result = ChunkFetchResult(data: state.buffer,
+                                      ttfb: state.ttfb,
+                                      transferTime: transferTime,
+                                      total: state.total)
+        state.continuation.resume(returning: result)
     }
 }

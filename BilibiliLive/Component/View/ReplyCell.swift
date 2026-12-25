@@ -14,6 +14,14 @@ class ReplyCell: UICollectionViewCell {
     @IBOutlet var userNameLabel: UILabel!
     @IBOutlet var contenLabel: UILabel!
 
+    override func awakeFromNib() {
+        super.awakeFromNib()
+        userNameLabel.textColor = BLTheme.textPrimary
+        userNameLabel.font = .systemFont(ofSize: 28, weight: .semibold)
+        contenLabel.textColor = BLTheme.textSecondary
+        contenLabel.textAlignment = .left
+    }
+
     func config(replay: Replys.Reply) {
         avatarImageView.kf.setImage(
             with: URL(string: replay.member.avatar),

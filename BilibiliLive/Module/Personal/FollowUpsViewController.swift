@@ -45,12 +45,12 @@ class FollowUpsViewController: UIViewController {
     }
 
     private func makeGridLayoutSection() -> NSCollectionLayoutSection {
-        let heightDimension = NSCollectionLayoutDimension.estimated(200)
+        let heightDimension = NSCollectionLayoutDimension.estimated(160)
         let item = NSCollectionLayoutItem(layoutSize: NSCollectionLayoutSize(
             widthDimension: .fractionalWidth(0.33),
             heightDimension: heightDimension
         ))
-        item.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 30)
+        item.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14)
         let group = NSCollectionLayoutGroup.horizontal(
             layoutSize: NSCollectionLayoutSize(
                 widthDimension: .fractionalWidth(1),
@@ -59,13 +59,9 @@ class FollowUpsViewController: UIViewController {
             repeatingSubitem: item,
             count: 3
         )
-        let vSpacing: CGFloat = 16
-        let baseSpacing: CGFloat = 30
-        group.edgeSpacing = NSCollectionLayoutEdgeSpacing(leading: .fixed(baseSpacing), top: .fixed(vSpacing), trailing: .fixed(0), bottom: .fixed(vSpacing))
         let section = NSCollectionLayoutSection(group: group)
-        if baseSpacing > 0 {
-            section.contentInsets = NSDirectionalEdgeInsets(top: baseSpacing, leading: 0, bottom: 0, trailing: 0)
-        }
+        section.interGroupSpacing = 20
+        section.contentInsets = NSDirectionalEdgeInsets(top: 16, leading: 10, bottom: 36, trailing: 40)
 
         return section
     }
@@ -115,15 +111,22 @@ extension FollowUpsViewController: UICollectionViewDelegate {
 }
 
 class UpCell: BLMotionCollectionViewCell {
+    private let blurView = BLTheme.makeGlassView(cornerRadius: 20)
     let imageView = UIImageView()
     let nameLabel = MarqueeLabel()
     let despLabel = UILabel()
 
     override func setup() {
         super.setup()
-        contentView.addSubview(imageView)
-        contentView.addSubview(nameLabel)
-        contentView.addSubview(despLabel)
+        scaleFactor = 1.04
+        blurView.isUserInteractionEnabled = false
+        contentView.addSubview(blurView)
+        blurView.snp.makeConstraints { make in
+            make.edges.equalToSuperview()
+        }
+        blurView.contentView.addSubview(imageView)
+        blurView.contentView.addSubview(nameLabel)
+        blurView.contentView.addSubview(despLabel)
         nameLabel.holdScrolling = true
         imageView.snp.makeConstraints { make in
             make.leading.top.equalToSuperview().offset(30)
@@ -146,24 +149,21 @@ class UpCell: BLMotionCollectionViewCell {
 
         nameLabel.font = UIFont.systemFont(ofSize: 30, weight: .semibold)
         nameLabel.textColor = BLTheme.textPrimary
-        nameLabel.fadeLength = 60
+        nameLabel.fadeLength = 18
         despLabel.font = UIFont.systemFont(ofSize: 20, weight: .regular)
         despLabel.textColor = BLTheme.textSecondary
-        contentView.backgroundColor = BLTheme.glassSurface
-        contentView.layer.cornerRadius = 20
-        contentView.layer.cornerCurve = .continuous
-        contentView.layer.borderWidth = 1
-        contentView.layer.borderColor = BLTheme.hairlineBorder.cgColor
     }
 
     override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
         super.didUpdateFocus(in: context, with: coordinator)
         coordinator.addCoordinatedAnimations {
-            self.contentView.backgroundColor = self.isFocused ? BLTheme.glassSurfaceHover : BLTheme.glassSurface
-            self.contentView.layer.borderWidth = self.isFocused ? 2.5 : 1.0
-            self.contentView.layer.borderColor = self.isFocused
-                ? BLTheme.accentPink.cgColor
-                : BLTheme.hairlineBorder.cgColor
+            self.blurView.contentView.backgroundColor = self.isFocused ? BLTheme.focusSurface : BLTheme.glassTintSubtle
+            self.blurView.layer.borderWidth = self.isFocused ? 1.5 : 1.0
+            self.blurView.layer.borderColor = self.isFocused
+                ? BLTheme.focusBorder.cgColor
+                : BLTheme.glassRim.cgColor
+            self.nameLabel.textColor = self.isFocused ? BLTheme.textOnLight : BLTheme.textPrimary
+            self.despLabel.textColor = self.isFocused ? UIColor(hex: 0x3A3A44) : BLTheme.textSecondary
         }
         if isFocused {
             startScroll()

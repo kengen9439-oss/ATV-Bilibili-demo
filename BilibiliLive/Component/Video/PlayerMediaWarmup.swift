@@ -87,10 +87,10 @@ actor PlayerMediaWarmupManager {
         let resolvedPlayInfo = try await PlayInfoResolver.resolve(playInfo)
         try Task.checkCancellation()
         guard cancellationGeneration == generation else { throw CancellationError() }
-        // 传输模式纳入缓存身份：直连与代理资源不得复用。创建任务时固定快照，
-        // 开关只影响新建会话，已准备的旧模式资产保持原生命周期。
+        // 传输模式与播放偏好纳入缓存身份：切换画质/编码/加速后不复用过期预热资产。
         let transportSnapshot: MediaTransportMode = Settings.multiCDNEnabled ? .accelerated : .direct
-        let key = resolvedPlayInfo.sequenceKey + "#" + transportCacheKey(for: transportSnapshot)
+        let settingsKey = "q\(Settings.mediaQuality.qn)_avc\(Settings.preferAvc ? 1 : 0)_lock\(Settings.lockInitialStream ? 1 : 0)_la\(Settings.losslessAudio ? 1 : 0)"
+        let key = resolvedPlayInfo.sequenceKey + "#" + transportCacheKey(for: transportSnapshot) + "#" + settingsKey
         if let cached = prepared[key] {
             touch(key)
             return cached
@@ -104,10 +104,19 @@ actor PlayerMediaWarmupManager {
             try Task.checkCancellation()
             let snapshot = try await playContextCache.context(for: resolvedPlayInfo, mode: .regular)
             try Task.checkCancellation()
+            var resolvedHost: String?
+            if transportSnapshot == .direct {
+                let candidates = BilibiliVideoResourceLoaderDelegate.primaryCDNCandidates(from: snapshot.videoPlayURLInfo)
+                if let best = await CDNDiagnostics.pickFastestHost(urls: candidates) {
+                    resolvedHost = best
+                    Logger.info("[cdn] 预热选用 host: \(best)")
+                }
+            }
             return try await PlayerMediaFactory.prepare(
                 aid: resolvedPlayInfo.aid,
                 urlInfo: snapshot.videoPlayURLInfo,
                 playerInfo: snapshot.playerInfo,
+                preferredHost: resolvedHost,
                 transportMode: transportSnapshot
             )
         }

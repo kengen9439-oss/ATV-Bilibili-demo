@@ -101,6 +101,13 @@ class VideoDetailViewController: UIViewController {
     private var allUgcEpisodes = [VideoDetail.Info.UgcSeason.UgcVideoInfo]()
 
     private var subscriptions = [AnyCancellable]()
+    private let detailPlayContextCache = PlayContextCache()
+    private lazy var detailWarmupManager = PlayerMediaWarmupManager(playContextCache: detailPlayContextCache)
+    private var prewarmTask: Task<Void, Never>?
+
+    deinit {
+        prewarmTask?.cancel()
+    }
 
     static func create(aid: Int, cid: Int?, epid: Int? = nil) -> VideoDetailViewController {
         let vc = UIStoryboard(name: "Main", bundle: .main).instantiateViewController(identifier: String(describing: self)) as! VideoDetailViewController
@@ -127,7 +134,7 @@ class VideoDetailViewController: UIViewController {
 
         view.backgroundColor = BLTheme.canvasBase
         effectContainerView.effect = UIBlurEffect(style: .dark)
-        effectContainerView.contentView.backgroundColor = UIColor(hex: 0x090C14, alpha: 0.48)
+        effectContainerView.contentView.backgroundColor = UIColor(hex: 0x0B0B0E, alpha: 0.34)
         coverImageView.layer.cornerRadius = 18
         coverImageView.layer.cornerCurve = .continuous
         coverImageView.clipsToBounds = true
@@ -176,6 +183,22 @@ class VideoDetailViewController: UIViewController {
         }.store(in: &subscriptions)
 
         Task { await fetchData(loadPlayerInfo: !startsPlaybackImmediately) }
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if isBeingDismissed || isMovingFromParent {
+            cancelPrewarm()
+        }
+    }
+
+    private func cancelPrewarm() {
+        prewarmTask?.cancel()
+        prewarmTask = nil
+        let manager = detailWarmupManager
+        Task {
+            await manager.cancelAll()
+        }
     }
 
     override var preferredFocusedView: UIView? {
@@ -278,6 +301,7 @@ class VideoDetailViewController: UIViewController {
     }
 
     private func fetchData(loadPlayerInfo: Bool = true) async {
+        cancelPrewarm()
         initialPlayerInfo = nil
         scrollView.setContentOffset(.zero, animated: false)
         setNeedsFocusUpdate()
@@ -492,6 +516,17 @@ class VideoDetailViewController: UIViewController {
         }
 
         recommandCollectionView.reloadData()
+
+        if !startsPlaybackImmediately, !isBangumi, aid > 0, cid > 0 {
+            prewarmTask?.cancel()
+            let prewarmInfo = PlayInfo(aid: aid, cid: cid, epid: epid, seasonId: seasonId,
+                                       subType: subType, lastPlayCid: lastPlayCid,
+                                       playTimeInSecond: playTimeInSecond, title: data.title)
+            let manager = detailWarmupManager
+            prewarmTask = Task {
+                await manager.preload(playInfo: prewarmInfo)
+            }
+        }
     }
 
     @IBAction func actionShowUpSpace(_ sender: Any) {
@@ -510,7 +545,10 @@ class VideoDetailViewController: UIViewController {
     @IBAction func actionPlay(_ sender: Any) {
         let playInfo = PlayInfo(aid: aid, cid: cid, epid: epid, seasonId: seasonId, subType: subType,
                                 lastPlayCid: lastPlayCid, playTimeInSecond: playTimeInSecond, title: data?.title)
-        let player = VideoPlayerViewController(playInfo: playInfo, initialPlayerInfo: initialPlayerInfo.take())
+        let player = VideoPlayerViewController(playInfo: playInfo,
+                                               initialPlayerInfo: initialPlayerInfo.take(),
+                                               playContextCache: !isBangumi ? detailPlayContextCache : nil,
+                                               mediaWarmupManager: !isBangumi ? detailWarmupManager : nil)
         player.data = data
         if pages.count > 0, let index = pages.firstIndex(where: { $0.cid == cid }) {
             let seq = pages.map({ PlayInfo(aid: aid, cid: $0.cid, epid: $0.epid, seasonId: seasonId, subType: subType, title: $0.part) })
@@ -618,7 +656,10 @@ extension VideoDetailViewController: UICollectionViewDelegate {
             let playInfo = PlayInfo(aid: isBangumi ? page.page : aid, cid: page.cid, epid: page.epid,
                                     seasonId: seasonId, subType: subType, lastPlayCid: lastPlayCid,
                                     playTimeInSecond: playTimeInSecond, title: page.part)
-            let player = VideoPlayerViewController(playInfo: playInfo, initialPlayerInfo: initialPlayerInfo.take())
+            let player = VideoPlayerViewController(playInfo: playInfo,
+                                               initialPlayerInfo: initialPlayerInfo.take(),
+                                               playContextCache: !isBangumi ? detailPlayContextCache : nil,
+                                               mediaWarmupManager: !isBangumi ? detailWarmupManager : nil)
             player.data = isBangumi ? nil : data
 
             let seq = pages.map({ PlayInfo(aid: isBangumi ? $0.page : aid, cid: $0.cid, epid: $0.epid, seasonId: seasonId, subType: subType, title: $0.part) })
@@ -717,7 +758,7 @@ class BLCardView: TVCardView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        cardBackgroundColor = UIColor(named: "bgColor")
+        cardBackgroundColor = UIColor(hex: 0x18181E, alpha: 0.72)
     }
 }
 
@@ -794,7 +835,7 @@ class RelatedVideoCell: BLMotionCollectionViewCell {
         titleLabel.setContentHuggingPriority(.required, for: .vertical)
         titleLabel.textColor = BLTheme.textPrimary
         titleLabel.font = UIFont.systemFont(ofSize: 28)
-        titleLabel.fadeLength = 60
+        titleLabel.fadeLength = 18
         stopScroll()
     }
 
@@ -806,9 +847,9 @@ class RelatedVideoCell: BLMotionCollectionViewCell {
     override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
         super.didUpdateFocus(in: context, with: coordinator)
         coordinator.addCoordinatedAnimations {
-            self.imageView.layer.borderWidth = self.isFocused ? 3.0 : 1.0
+            self.imageView.layer.borderWidth = self.isFocused ? 2.5 : 1.0
             self.imageView.layer.borderColor = self.isFocused
-                ? BLTheme.accentPink.withAlphaComponent(0.9).cgColor
+                ? BLTheme.focusBorder.cgColor
                 : BLTheme.hairlineBorder.cgColor
             self.titleLabel.textColor = self.isFocused ? .white : BLTheme.textPrimary
         }
@@ -867,7 +908,7 @@ class DetailLabel: UILabel {
 class NoteDetailView: UIControl {
     let label = UILabel()
     var onPrimaryAction: ((NoteDetailView) -> Void)?
-    private let backgroundView = UIView()
+    private let backgroundView = BLTheme.makeGlassView(cornerRadius: 20)
     init() {
         super.init(frame: .zero)
         setup()
@@ -880,16 +921,16 @@ class NoteDetailView: UIControl {
 
     func setup() {
         addSubview(backgroundView)
-        backgroundView.backgroundColor = BLTheme.glassSurface
+        backgroundView.isUserInteractionEnabled = false
+        backgroundView.contentView.backgroundColor = BLTheme.glassTintSubtle
         backgroundView.layer.borderWidth = 1
-        backgroundView.layer.borderColor = BLTheme.hairlineBorder.cgColor
-        backgroundView.layer.shadowColor = BLTheme.accentPink.cgColor
-        backgroundView.layer.shadowOffset = CGSizeMake(0, 10)
-        backgroundView.layer.shadowOpacity = 0
-        backgroundView.layer.shadowRadius = 18.0
+        backgroundView.layer.borderColor = BLTheme.glassRim.cgColor
         backgroundView.layer.cornerRadius = 20
         backgroundView.layer.cornerCurve = .continuous
-        backgroundView.isHidden = false
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOffset = CGSize(width: 0, height: 10)
+        layer.shadowOpacity = 0
+        layer.shadowRadius = 18.0
         backgroundView.snp.makeConstraints { make in
             make.top.bottom.equalToSuperview()
             make.left.equalToSuperview().offset(-20)
@@ -910,11 +951,11 @@ class NoteDetailView: UIControl {
     override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
         super.didUpdateFocus(in: context, with: coordinator)
         coordinator.addCoordinatedAnimations {
-            self.backgroundView.backgroundColor = self.isFocused ? BLTheme.glassSurfaceHover : BLTheme.glassSurface
+            self.backgroundView.contentView.backgroundColor = self.isFocused ? BLTheme.glassTintElevated : BLTheme.glassTintSubtle
             self.backgroundView.layer.borderColor = self.isFocused
-                ? BLTheme.accentPink.withAlphaComponent(0.75).cgColor
-                : BLTheme.hairlineBorder.cgColor
-            self.backgroundView.layer.shadowOpacity = self.isFocused ? 0.2 : 0
+                ? BLTheme.focusBorder.cgColor
+                : BLTheme.glassRim.cgColor
+            self.layer.shadowOpacity = self.isFocused ? 0.35 : 0
             self.label.textColor = self.isFocused ? BLTheme.textPrimary : BLTheme.textSecondary
         }
     }

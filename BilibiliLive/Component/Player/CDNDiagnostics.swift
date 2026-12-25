@@ -36,8 +36,12 @@ enum CDNDiagnostics {
 
     /// 菜单手动测速 / 运行时切换：较大样本，结果更稳
     private static let fullProbeBytes = 2 * 1024 * 1024
-    /// 起播择优：小样本竞速，避免拖慢起播黑屏
-    private static let quickProbeBytes = 64 * 1024
+    /// 起播择优：并发测速样本，避免选到低延迟但限速的节点拖慢 4K 起播与跳转
+    private static let quickProbeBytes = 256 * 1024
+    /// 首个达到该实测吞吐即可立刻胜出，不必等其余候选完成
+    private static let fastEnoughMbps: Double = 18.0
+    /// 仅当胜出节点吞吐达标时才写入 5 分钟缓存，避免慢节点污染后续起播
+    private static let minCacheableMbps: Double = 12.0
     /// 最近最快节点缓存（5 分钟内起播直接命中，0ms）
     private static let cacheLock = NSLock()
     private static var cachedHost: (host: String, expiresAt: Date)?
@@ -77,8 +81,8 @@ enum CDNDiagnostics {
 
     private static let quickSession: Session = {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 1.2
-        config.timeoutIntervalForResource = 1.5
+        config.timeoutIntervalForRequest = 1.8
+        config.timeoutIntervalForResource = 2.5
         config.headers = HTTPHeaders(["User-Agent": Keys.userAgent])
         return Session(configuration: config)
     }()
@@ -111,19 +115,32 @@ enum CDNDiagnostics {
                     await probe(url: url, bytes: quickProbeBytes, session: quickSession)
                 }
             }
+            var best: ProbeResult?
             for await result in group {
-                if result.mbps != nil {
+                guard let speed = result.mbps else { continue }
+                if let currentBest = best?.mbps {
+                    if speed > currentBest {
+                        best = result
+                    }
+                } else {
+                    best = result
+                }
+                if speed >= fastEnoughMbps {
                     group.cancelAll()
                     return result
                 }
             }
-            return nil
+            return best
         }
 
         if let winner {
-            recordFastestHost(winner.host)
+            let speedValue = winner.mbps ?? 0
+            if speedValue >= minCacheableMbps {
+                recordFastestHost(winner.host)
+            }
             let speed = winner.mbps.map { String(format: "%.1fMbps", $0) } ?? "-"
-            Logger.info("[cdn] 起播并发竞速胜出 (\(quickProbeBytes / 1024)KB): \(winner.host)=\(speed)")
+            let cachedHint = speedValue >= minCacheableMbps ? "已缓存" : "低于阈值未缓存"
+            Logger.info("[cdn] 起播并发竞速胜出 (\(quickProbeBytes / 1024)KB): \(winner.host)=\(speed) (\(cachedHint))")
             return winner.host
         }
 

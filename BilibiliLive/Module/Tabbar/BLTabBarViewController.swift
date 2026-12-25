@@ -31,7 +31,7 @@ class BLTabBarViewController: UITabBarController, UITabBarControllerDelegate {
         let appearance = UITabBarAppearance()
         appearance.configureWithTransparentBackground()
         appearance.backgroundEffect = UIBlurEffect(style: .dark)
-        appearance.backgroundColor = UIColor(hex: 0x0A0A0D, alpha: 0.72)
+        appearance.backgroundColor = UIColor(hex: 0x16161C, alpha: 0.22)
         appearance.shadowColor = .clear
 
         let normalAttrs: [NSAttributedString.Key: Any] = [

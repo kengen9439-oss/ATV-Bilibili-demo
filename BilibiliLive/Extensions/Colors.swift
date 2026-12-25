@@ -42,6 +42,26 @@ enum BLTheme {
     static let selectedTintFill = UIColor(white: 1.0, alpha: 0.13)
     static let selectedTintBorder = UIColor(white: 1.0, alpha: 0.18)
     static let cardPlaceholder = UIColor(hex: 0x18181E)
+    static let glassTintSubtle = UIColor(hex: 0x16161C, alpha: 0.18)
+    static let glassTintElevated = UIColor(white: 1.0, alpha: 0.12)
+    static let glassTintHUD = UIColor(hex: 0x101015, alpha: 0.24)
+    static let glassRim = UIColor(white: 1.0, alpha: 0.15)
+    static let glassRimStrong = UIColor(white: 1.0, alpha: 0.28)
+    static let focusBorder = UIColor(white: 1.0, alpha: 0.94)
+
+    static func makeGlassView(cornerRadius: CGFloat,
+                              tint: UIColor = glassTintSubtle,
+                              borderColor: UIColor = glassRim) -> UIVisualEffectView
+    {
+        let view = UIVisualEffectView(effect: UIBlurEffect(style: .dark))
+        view.contentView.backgroundColor = tint
+        view.layer.cornerRadius = cornerRadius
+        view.layer.cornerCurve = .continuous
+        view.layer.borderWidth = 1
+        view.layer.borderColor = borderColor.cgColor
+        view.clipsToBounds = true
+        return view
+    }
 
     static func installBackdrop(on view: UIView) {
         guard !view.subviews.contains(where: { $0 is BLAmbientBackdropView }) else { return }
@@ -54,6 +74,7 @@ enum BLTheme {
 final class BLAmbientBackdropView: UIView {
     private let baseGradient = CAGradientLayer()
     private let topGlow = CAGradientLayer()
+    private let bottomGlow = CAGradientLayer()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -70,23 +91,32 @@ final class BLAmbientBackdropView: UIView {
         backgroundColor = BLTheme.canvasBase
 
         baseGradient.colors = [
-            UIColor(hex: 0x131318).cgColor,
-            UIColor(hex: 0x0B0B0F).cgColor,
-            UIColor(hex: 0x060608).cgColor,
+            UIColor(hex: 0x1B1B21).cgColor,
+            UIColor(hex: 0x101014).cgColor,
+            UIColor(hex: 0x07070A).cgColor,
         ]
-        baseGradient.locations = [0.0, 0.5, 1.0]
+        baseGradient.locations = [0.0, 0.52, 1.0]
         baseGradient.startPoint = CGPoint(x: 0.0, y: 0.0)
         baseGradient.endPoint = CGPoint(x: 1.0, y: 1.0)
         layer.addSublayer(baseGradient)
 
         topGlow.type = .radial
         topGlow.colors = [
-            UIColor(white: 1.0, alpha: 0.035).cgColor,
+            UIColor(white: 1.0, alpha: 0.085).cgColor,
             UIColor(white: 1.0, alpha: 0.0).cgColor,
         ]
-        topGlow.startPoint = CGPoint(x: 0.5, y: 0.0)
-        topGlow.endPoint = CGPoint(x: 0.5, y: 0.65)
+        topGlow.startPoint = CGPoint(x: 0.22, y: 0.12)
+        topGlow.endPoint = CGPoint(x: 0.72, y: 0.72)
         layer.addSublayer(topGlow)
+
+        bottomGlow.type = .radial
+        bottomGlow.colors = [
+            UIColor(hex: 0xFB7299, alpha: 0.045).cgColor,
+            UIColor(hex: 0xFB7299, alpha: 0.0).cgColor,
+        ]
+        bottomGlow.startPoint = CGPoint(x: 0.88, y: 0.90)
+        bottomGlow.endPoint = CGPoint(x: 0.42, y: 0.35)
+        layer.addSublayer(bottomGlow)
     }
 
     override func layoutSubviews() {
@@ -95,6 +125,7 @@ final class BLAmbientBackdropView: UIView {
         CATransaction.setDisableActions(true)
         baseGradient.frame = bounds
         topGlow.frame = bounds
+        bottomGlow.frame = bounds
         CATransaction.commit()
     }
 }

@@ -9,6 +9,7 @@ import SnapKit
 import UIKit
 
 class UpSpaceTitleSupplementaryView: UICollectionReusableView {
+    private let cardView = BLTheme.makeGlassView(cornerRadius: 22)
     let imageView = UIImageView()
     let nameLabel = UILabel()
     let despLabel = UILabel()
@@ -33,35 +34,41 @@ class UpSpaceTitleSupplementaryView: UICollectionReusableView {
     }
 
     private func setupUI() {
-        addSubview(imageView)
-        addSubview(nameLabel)
-        addSubview(despLabel)
-        addSubview(followButton)
-        addSubview(blockButton)
-        addSubview(sortButton)
+        addSubview(cardView)
+        cardView.contentView.addSubview(imageView)
+        cardView.contentView.addSubview(nameLabel)
+        cardView.contentView.addSubview(despLabel)
+        cardView.contentView.addSubview(followButton)
+        cardView.contentView.addSubview(blockButton)
+        cardView.contentView.addSubview(sortButton)
         addLayoutGuide(focusGuide)
 
+        cardView.snp.makeConstraints { make in
+            make.leading.trailing.equalToSuperview().inset(36)
+            make.top.equalToSuperview().offset(8)
+            make.bottom.equalToSuperview().offset(-20)
+        }
+
         imageView.snp.makeConstraints { make in
-            make.leading.equalToSuperview().offset(30)
-            make.top.equalToSuperview()
-            make.bottom.equalToSuperview().offset(-30)
-            make.width.equalTo(imageView.snp.height)
-            make.width.equalTo(110)
+            make.leading.equalToSuperview().offset(24)
+            make.centerY.equalToSuperview()
+            make.width.height.equalTo(100)
         }
 
         nameLabel.snp.makeConstraints { make in
-            make.top.equalToSuperview().offset(5)
+            make.top.equalTo(imageView.snp.top).offset(4)
             make.leading.equalTo(imageView.snp.trailing).offset(20)
+            make.trailing.lessThanOrEqualTo(sortButton.snp.leading).offset(-24)
         }
 
         despLabel.snp.makeConstraints { make in
             make.leading.equalTo(nameLabel.snp.leading)
-            make.top.equalTo(nameLabel.snp.bottom).offset(20)
-            make.trailing.lessThanOrEqualTo(sortButton.snp.leading).offset(-40)
+            make.top.equalTo(nameLabel.snp.bottom).offset(12)
+            make.trailing.lessThanOrEqualTo(sortButton.snp.leading).offset(-24)
         }
 
         blockButton.snp.makeConstraints { make in
-            make.trailing.equalToSuperview().offset(-30)
+            make.trailing.equalToSuperview().offset(-24)
             make.centerY.equalToSuperview()
             make.width.equalTo(blockButton.snp.height).multipliedBy(20.5 / 18.0)
             make.height.equalTo(80)
@@ -82,8 +89,9 @@ class UpSpaceTitleSupplementaryView: UICollectionReusableView {
         }
 
         nameLabel.font = UIFont.systemFont(ofSize: 30, weight: .semibold)
+        nameLabel.textColor = BLTheme.textPrimary
         despLabel.font = UIFont.systemFont(ofSize: 23, weight: .regular)
-        despLabel.textColor = UIColor(named: "titleColor")
+        despLabel.textColor = BLTheme.textSecondary
         despLabel.numberOfLines = 2
 
         followButton.image = UIImage(systemName: "heart")

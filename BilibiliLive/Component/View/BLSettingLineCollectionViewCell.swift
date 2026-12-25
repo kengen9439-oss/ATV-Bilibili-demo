@@ -8,7 +8,7 @@
 import UIKit
 
 class BLSettingLineCollectionViewCell: BLMotionCollectionViewCell {
-    private let containerView = UIView()
+    private let blurView = BLTheme.makeGlassView(cornerRadius: 14)
     private let indicatorBar = UIView()
     let titleLabel = UILabel()
 
@@ -27,18 +27,16 @@ class BLSettingLineCollectionViewCell: BLMotionCollectionViewCell {
         layer.shadowRadius = 18
         layer.shadowOpacity = 0
 
-        containerView.layer.cornerRadius = 14
-        containerView.layer.cornerCurve = .continuous
-        containerView.clipsToBounds = true
-        contentView.addSubview(containerView)
-        containerView.snp.makeConstraints { make in
+        blurView.isUserInteractionEnabled = false
+        contentView.addSubview(blurView)
+        blurView.snp.makeConstraints { make in
             make.edges.equalToSuperview()
         }
 
         indicatorBar.backgroundColor = BLTheme.accentPink
         indicatorBar.layer.cornerRadius = 2
         indicatorBar.layer.cornerCurve = .continuous
-        containerView.addSubview(indicatorBar)
+        blurView.contentView.addSubview(indicatorBar)
         indicatorBar.snp.makeConstraints { make in
             make.leading.equalToSuperview().offset(12)
             make.centerY.equalToSuperview()
@@ -46,7 +44,7 @@ class BLSettingLineCollectionViewCell: BLMotionCollectionViewCell {
             make.height.equalTo(26)
         }
 
-        containerView.addSubview(titleLabel)
+        blurView.contentView.addSubview(titleLabel)
         titleLabel.snp.makeConstraints { make in
             make.leading.equalToSuperview().offset(28)
             make.trailing.equalToSuperview().offset(-16)
@@ -68,9 +66,9 @@ class BLSettingLineCollectionViewCell: BLMotionCollectionViewCell {
 
     func updateView(animated: Bool = false) {
         if isFocused {
-            containerView.backgroundColor = BLTheme.focusSurface
-            containerView.layer.borderWidth = 0
-            containerView.layer.borderColor = UIColor.clear.cgColor
+            blurView.contentView.backgroundColor = BLTheme.focusSurface
+            blurView.layer.borderWidth = 1
+            blurView.layer.borderColor = BLTheme.focusBorder.cgColor
             titleLabel.textColor = BLTheme.textOnLight
             titleLabel.font = UIFont.systemFont(ofSize: 30, weight: .bold)
             indicatorBar.alpha = 1
@@ -80,18 +78,18 @@ class BLSettingLineCollectionViewCell: BLMotionCollectionViewCell {
             layer.shadowRadius = 18
             layer.shadowOffset = CGSize(width: 0, height: 10)
         } else if isSelected {
-            containerView.backgroundColor = BLTheme.selectedTintFill
-            containerView.layer.borderWidth = 0
-            containerView.layer.borderColor = UIColor.clear.cgColor
+            blurView.contentView.backgroundColor = BLTheme.glassTintElevated
+            blurView.layer.borderWidth = 1
+            blurView.layer.borderColor = BLTheme.glassRimStrong.cgColor
             titleLabel.textColor = .white
             titleLabel.font = UIFont.systemFont(ofSize: 30, weight: .semibold)
             indicatorBar.alpha = 1
             indicatorBar.backgroundColor = BLTheme.accentPink
             layer.shadowOpacity = 0
         } else {
-            containerView.backgroundColor = .clear
-            containerView.layer.borderWidth = 0
-            containerView.layer.borderColor = UIColor.clear.cgColor
+            blurView.contentView.backgroundColor = BLTheme.glassTintSubtle
+            blurView.layer.borderWidth = 1
+            blurView.layer.borderColor = UIColor(white: 1.0, alpha: 0.09).cgColor
             titleLabel.textColor = BLTheme.textSecondary
             titleLabel.font = UIFont.systemFont(ofSize: 30, weight: .medium)
             indicatorBar.alpha = 0

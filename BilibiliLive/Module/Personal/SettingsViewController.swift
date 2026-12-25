@@ -373,6 +373,7 @@ extension SettingsViewController: UICollectionViewDelegate {
 }
 
 class SettingsSwitchCell: BLMotionCollectionViewCell {
+    private let blurView = BLTheme.makeGlassView(cornerRadius: 18)
     private let titleLabel = UILabel()
     private let badgeView = UIView()
     private let descLabel = UILabel()
@@ -406,12 +407,19 @@ class SettingsSwitchCell: BLMotionCollectionViewCell {
 
     func setupView() {
         scaleFactor = 1.02
-        contentView.layer.cornerRadius = 18
-        contentView.layer.cornerCurve = .continuous
-        contentView.layer.borderWidth = 1
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOffset = CGSize(width: 0, height: 10)
+        layer.shadowRadius = 18
+        layer.shadowOpacity = 0
 
-        contentView.addSubview(titleLabel)
-        contentView.addSubview(badgeView)
+        blurView.isUserInteractionEnabled = false
+        contentView.addSubview(blurView)
+        blurView.snp.makeConstraints { make in
+            make.edges.equalToSuperview()
+        }
+
+        blurView.contentView.addSubview(titleLabel)
+        blurView.contentView.addSubview(badgeView)
         badgeView.addSubview(descLabel)
 
         badgeView.layer.cornerRadius = 14
@@ -448,22 +456,24 @@ class SettingsSwitchCell: BLMotionCollectionViewCell {
         let isOff = value == "关"
 
         if isFocused {
-            contentView.backgroundColor = BLTheme.focusSurface
-            contentView.layer.borderColor = BLTheme.accentPink.withAlphaComponent(0.75).cgColor
+            blurView.contentView.backgroundColor = BLTheme.focusSurface
+            blurView.layer.borderColor = BLTheme.focusBorder.cgColor
+            layer.shadowOpacity = 0.35
             titleLabel.textColor = BLTheme.textOnLight
             if isOn {
                 badgeView.backgroundColor = BLTheme.accentPink
                 descLabel.textColor = .white
             } else if isOff {
-                badgeView.backgroundColor = UIColor(hex: 0x0E1118, alpha: 0.10)
-                descLabel.textColor = UIColor(hex: 0x334155)
+                badgeView.backgroundColor = UIColor(hex: 0x18181E, alpha: 0.10)
+                descLabel.textColor = UIColor(hex: 0x4A4A56)
             } else {
                 badgeView.backgroundColor = BLTheme.accentPink.withAlphaComponent(0.16)
                 descLabel.textColor = BLTheme.accentPink
             }
         } else {
-            contentView.backgroundColor = BLTheme.glassSurface
-            contentView.layer.borderColor = BLTheme.hairlineBorder.cgColor
+            blurView.contentView.backgroundColor = BLTheme.glassTintSubtle
+            blurView.layer.borderColor = BLTheme.glassRim.cgColor
+            layer.shadowOpacity = 0
             titleLabel.textColor = BLTheme.textPrimary
             if isOn {
                 badgeView.backgroundColor = BLTheme.accentPink.withAlphaComponent(0.24)

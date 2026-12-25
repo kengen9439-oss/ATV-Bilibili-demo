@@ -19,6 +19,7 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
     private let minimizeStalling: Bool
     private let isMuted: Bool
     private let mediaWarmupManager: PlayerMediaWarmupManager?
+    private let preferredForwardBufferDuration: TimeInterval
     private var currentQualityId: Int?
     private var currentPlaybackTime: Double = 0
     // 记录最近一次实际用于加载的 maxQuality/streamIndex，host 切换时原样复用，
@@ -85,7 +86,8 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
          reportWatchHistory: Bool = true,
          minimizeStalling: Bool = true,
          isMuted: Bool = false,
-         mediaWarmupManager: PlayerMediaWarmupManager? = nil)
+         mediaWarmupManager: PlayerMediaWarmupManager? = nil,
+         preferredForwardBufferDuration: TimeInterval = 8)
     {
         self.playInfo = playInfo
         playData = detailData
@@ -93,6 +95,7 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         self.minimizeStalling = minimizeStalling
         self.isMuted = isMuted
         self.mediaWarmupManager = mediaWarmupManager
+        self.preferredForwardBufferDuration = preferredForwardBufferDuration
         currentQualityId = playData.videoPlayURLInfo.quality
     }
 
@@ -134,7 +137,10 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
 
     func playerWillStart(player: AVPlayer) {
         if let playerStartPos = playData.playerStartPos {
-            player.seek(to: CMTime(seconds: Double(playerStartPos), preferredTimescale: 1), toleranceBefore: .zero, toleranceAfter: .zero)
+            let tolerance = CMTime(seconds: 2, preferredTimescale: 1)
+            player.seek(to: CMTime(seconds: Double(playerStartPos), preferredTimescale: 1),
+                        toleranceBefore: tolerance,
+                        toleranceAfter: tolerance)
         }
     }
 
@@ -372,7 +378,10 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
                                 preferredHost: host,
                                 isQualitySwitch: true)
             if let newPlayer = playerVC?.player {
-                await newPlayer.seek(to: CMTime(seconds: currentPlaybackTime, preferredTimescale: 1), toleranceBefore: .zero, toleranceAfter: .zero)
+                let tolerance = CMTime(seconds: 1, preferredTimescale: 1)
+                await newPlayer.seek(to: CMTime(seconds: currentPlaybackTime, preferredTimescale: 1),
+                                     toleranceBefore: tolerance,
+                                     toleranceAfter: tolerance)
                 if shouldResume {
                     newPlayer.play()
                 } else {
@@ -388,56 +397,6 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         guard reportWatchHistory else { return }
         guard let currentTime = playerVC.player?.currentTime().seconds, currentTime > 0 else { return }
         WebRequest.reportWatchHistory(aid: playData.aid, cid: playData.cid, currentTime: Int(currentTime), epid: playData.epid, seasonId: playData.seasonId, subType: playData.subType)
-    }
-
-    /// 与资源加载器选主视频流的逻辑对齐，取出该流各 CDN host 的代表 URL，供起播轻量测速。
-    private func primaryCDNCandidates(from info: VideoPlayURLInfo, maxQuality: Int?, streamIndex: Int?) -> [String] {
-        var videos = info.dash.video
-        if Settings.preferAvc {
-            let videosMap = Dictionary(grouping: videos, by: { $0.id })
-            for (key, values) in videosMap {
-                if values.contains(where: { !$0.isHevc }) {
-                    videos.removeAll(where: { $0.id == key && $0.isHevc })
-                }
-            }
-        }
-        if let streamIndex, streamIndex < info.dash.video.count {
-            videos = [info.dash.video[streamIndex]]
-        } else if let maxQuality {
-            let preferAvc = Settings.preferAvc
-            let matching = videos.filter { $0.id == maxQuality }.sorted { lhs, rhs in
-                StreamMenuFormatting.isPreferredVODStream(
-                    lhsId: lhs.id, lhsCodecs: lhs.codecs, lhsBandwidth: lhs.bandwidth,
-                    rhsId: rhs.id, rhsCodecs: rhs.codecs, rhsBandwidth: rhs.bandwidth,
-                    preferAvc: preferAvc
-                )
-            }
-            if let best = matching.first {
-                videos = [best]
-            } else {
-                videos = matching
-            }
-        } else {
-            let qualityLimit = Settings.mediaQuality.qn
-            videos = videos.filter { $0.id <= qualityLimit }
-            if let highest = videos.map(\.id).max() {
-                videos = videos.filter { $0.id == highest }
-            }
-        }
-        let preferAvc = Settings.preferAvc
-        videos.sort { lhs, rhs in
-            StreamMenuFormatting.isPreferredVODStream(
-                lhsId: lhs.id, lhsCodecs: lhs.codecs, lhsBandwidth: lhs.bandwidth,
-                rhsId: rhs.id, rhsCodecs: rhs.codecs, rhsBandwidth: rhs.bandwidth,
-                preferAvc: preferAvc
-            )
-        }
-        guard let primary = videos.first else { return [] }
-        var seenHosts = Set<String>()
-        return primary.playableURLs.filter { url in
-            guard let host = URLComponents(string: url)?.host else { return false }
-            return seenHosts.insert(host).inserted
-        }
     }
 
     func playerWillCleanUp(playerVC: AVPlayerViewController) {
@@ -568,7 +527,7 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         var resolvedHost = preferredHost
         // 加速模式使用下载器内的 CDN 动态调度，不再重复执行旧版起播测速
         if resolvedHost == nil, mode != .accelerated {
-            let candidates = primaryCDNCandidates(from: urlInfo, maxQuality: maxQuality, streamIndex: streamIndex)
+            let candidates = BilibiliVideoResourceLoaderDelegate.primaryCDNCandidates(from: urlInfo, maxQuality: maxQuality, streamIndex: streamIndex)
             if let best = await CDNDiagnostics.pickFastestHost(urls: candidates) {
                 resolvedHost = best
                 Logger.info("[cdn] 起播选用 host: \(best)")
@@ -632,7 +591,10 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
             if let newPlayer = playerVC?.player {
                 // 起播失败恢复时位置为 0，无需 seek，直接按原意图播放
                 if currentPlaybackTime > 0 {
-                    await newPlayer.seek(to: CMTime(seconds: currentPlaybackTime, preferredTimescale: 1), toleranceBefore: .zero, toleranceAfter: .zero)
+                    let tolerance = CMTime(seconds: 1, preferredTimescale: 1)
+                    await newPlayer.seek(to: CMTime(seconds: currentPlaybackTime, preferredTimescale: 1),
+                                         toleranceBefore: tolerance,
+                                         toleranceAfter: tolerance)
                 }
                 if shouldResume {
                     newPlayer.play()
@@ -682,7 +644,10 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
                   let newPlayer = playerVC?.player
             else { return }
             if currentPlaybackTime > 0 {
-                await newPlayer.seek(to: CMTime(seconds: currentPlaybackTime, preferredTimescale: 1), toleranceBefore: .zero, toleranceAfter: .zero)
+                let tolerance = CMTime(seconds: 1, preferredTimescale: 1)
+                await newPlayer.seek(to: CMTime(seconds: currentPlaybackTime, preferredTimescale: 1),
+                                     toleranceBefore: tolerance,
+                                     toleranceAfter: tolerance)
                 guard loadGeneration == generation, !Task.isCancelled else { return }
             }
             newPlayer.play()
@@ -711,11 +676,8 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         // 0 表示无限制，让 AVPlayer 根据网络条件自动选择最高可用码率
         playerItem.preferredPeakBitRate = 0
 
-        // 之前设成 60s 是为了扛 CDN 吞吐抖动，但 BANDWIDTH 声明错误的根因已修复，
-        // 实测 CDN 吞吐充裕，不再需要这么激进的预缓冲。60s 在连续快进时的副作用是：
-        // 每次 seek 都会立刻为新位置起一大批 60s 的 range 请求，下一个 seek 一来又整体取消重来，
-        // 密集 seek 下网络连接层疲于开连接/取消，表现为长时间无响应。降到 15s 大幅减少这种抖动。
-        playerItem.preferredForwardBufferDuration = 15
+        // 将前向缓冲降为 8s（预览 4s），显著缩短 4K 起播与拖动进度条后等待安全缓冲填满的时间。
+        playerItem.preferredForwardBufferDuration = preferredForwardBufferDuration
 
         let player = AVPlayer(playerItem: playerItem)
         player.automaticallyWaitsToMinimizeStalling = minimizeStalling

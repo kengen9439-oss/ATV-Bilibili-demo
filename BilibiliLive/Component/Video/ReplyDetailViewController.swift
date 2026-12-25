@@ -29,6 +29,8 @@ class ReplyDetailViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        view.backgroundColor = BLTheme.canvasBase
+        BLTheme.installBackdrop(on: view)
 
         setUpViews()
         replyLabel.setTitle(reply.content.message, for: .normal)
@@ -93,6 +95,7 @@ class ReplyDetailViewController: UIViewController {
             contentView.addSubview(label)
             label.font = .boldSystemFont(ofSize: 60)
             label.text = "评论"
+            label.textColor = BLTheme.textPrimary
 
             label.snp.makeConstraints { make in
                 make.centerX.equalToSuperview()
@@ -160,6 +163,7 @@ class ReplyDetailViewController: UIViewController {
             flowLayout.minimumInteritemSpacing = 10
 
             let collectionView = UICollectionView(frame: .zero, collectionViewLayout: flowLayout)
+            collectionView.backgroundColor = .clear
             contentView.addSubview(collectionView)
             collectionView.dataSource = self
             collectionView.delegate = self

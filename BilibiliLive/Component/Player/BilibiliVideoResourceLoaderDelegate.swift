@@ -25,6 +25,7 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
         let info: VideoPlayURLInfo.DashInfo.DashMediaInfo
         let url: String
         let duration: Int
+        let isVideo: Bool
     }
 
     private var audioPlaylist = ""
@@ -37,6 +38,7 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
     private var playlists = [String]()
     private var subtitles = [String: String]()
     private var videoInfo = [PlaybackInfo]()
+    private var primaryAudioInfo: VideoPlayURLInfo.DashInfo.DashMediaInfo?
     // Keep SIDX selection scoped to this playback session. A shared cache can
     // leak the CDN chosen for one player into another concurrent player (for
     // example, picture-in-picture) because preferredHost is not part of the
@@ -106,6 +108,7 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
         playlists.removeAll()
         audioRenditionIndex = 0
         hasAudioInMasterListAdded = false
+        primaryAudioInfo = nil
         proxyAvailable = false
         proxyRegistry.removeAll()
         updateAccelerationText("")
@@ -179,7 +182,61 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
 
         """
         masterPlaylist.append(content)
-        videoInfo.append(PlaybackInfo(info: info, url: url, duration: duration))
+        videoInfo.append(PlaybackInfo(info: info, url: url, duration: duration, isVideo: true))
+    }
+
+    /// 与 setBilibili 选主视频流的逻辑保持一致，返回该流按 host 去重后的全部 CDN 候选。
+    static func primaryCDNCandidates(from info: VideoPlayURLInfo, maxQuality: Int? = nil, streamIndex: Int? = nil) -> [String] {
+        var videos = info.dash.video
+        let preferAvc = Settings.preferAvc
+        if preferAvc {
+            let videosMap = Dictionary(grouping: videos, by: { $0.id })
+            for (key, values) in videosMap {
+                if values.contains(where: { !$0.isHevc }) {
+                    videos.removeAll(where: { $0.id == key && $0.isHevc })
+                }
+            }
+        }
+        if let streamIndex, streamIndex < info.dash.video.count {
+            videos = [info.dash.video[streamIndex]]
+        } else if let maxQuality {
+            let matching = videos.filter { $0.id == maxQuality }.sorted { lhs, rhs in
+                StreamMenuFormatting.isPreferredVODStream(
+                    lhsId: lhs.id, lhsCodecs: lhs.codecs, lhsBandwidth: lhs.bandwidth,
+                    rhsId: rhs.id, rhsCodecs: rhs.codecs, rhsBandwidth: rhs.bandwidth,
+                    preferAvc: preferAvc
+                )
+            }
+            if let best = matching.first {
+                videos = [best]
+            } else {
+                videos = matching
+            }
+        } else {
+            let qualityLimit = Settings.mediaQuality.qn
+            let limitedVideos = videos.filter { $0.id <= qualityLimit }
+            let pool = limitedVideos.isEmpty ? videos : limitedVideos
+            videos = pool.sorted { lhs, rhs in
+                StreamMenuFormatting.isPreferredVODStream(
+                    lhsId: lhs.id, lhsCodecs: lhs.codecs, lhsBandwidth: lhs.bandwidth,
+                    rhsId: rhs.id, rhsCodecs: rhs.codecs, rhsBandwidth: rhs.bandwidth,
+                    preferAvc: preferAvc
+                )
+            }
+        }
+        videos.sort { lhs, rhs in
+            StreamMenuFormatting.isPreferredVODStream(
+                lhsId: lhs.id, lhsCodecs: lhs.codecs, lhsBandwidth: lhs.bandwidth,
+                rhsId: rhs.id, rhsCodecs: rhs.codecs, rhsBandwidth: rhs.bandwidth,
+                preferAvc: preferAvc
+            )
+        }
+        guard let primary = videos.first else { return [] }
+        var seenHosts = Set<String>()
+        return primary.playableURLs.filter { url in
+            guard let host = URLComponents(string: url)?.host else { return false }
+            return seenHosts.insert(host).inserted
+        }
     }
 
     private func collectCDNCandidates(from video: VideoPlayURLInfo.DashInfo.DashMediaInfo?) {
@@ -214,7 +271,9 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
               var offset = Int(offsetStr),
               let sidxResult = sidxResult
         else {
-            currentSegmentHost = URLComponents(string: info.url)?.host
+            if info.isVideo {
+                currentSegmentHost = URLComponents(string: info.url)?.host
+            }
             return """
             #EXTM3U
             #EXT-X-VERSION:7
@@ -232,15 +291,23 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
         // 首选 CDN 挂掉时 segment 会整体切到探测成功的备用 URL
         let segment = sidxResult.sidx
         let segmentURL = sidxResult.url
-        currentSegmentHost = URLComponents(string: segmentURL)?.host
-        // sidx 索引字节作为跨 CDN 等价性验证的信任锚点：它是播放前已从探测
-        // 成功的 URL 取回的原始字节，后续各 CDN 的同区间样本必须与之逐字节一致。
-        // 锚点设置与媒体请求并发进行，先到的下载请求可能回退为双边采样，不影响正确性。
+        let segmentHost = URLComponents(string: segmentURL)?.host
+        if info.isVideo {
+            currentSegmentHost = segmentHost
+        }
+        // sidx 索引字节作为跨 CDN 等价性验证的信任锚点，同时把实际命中的 host
+        // 标为已验证并回填总长度，避免代理首包 206 出现额外往返和 Content-Range: /*
         if let anchorRange = Self.indexRange(info.info),
            sidxResult.indexBytes.count == anchorRange.length,
            let downloader = proxyRegistry.downloader(for: info.info)
         {
-            await downloader.setTrustAnchor(range: anchorRange, bytes: sidxResult.indexBytes)
+            await downloader.setTrustAnchor(range: anchorRange, bytes: sidxResult.indexBytes, verifiedHost: segmentHost)
+            if let total = sidxResult.totalLength {
+                await downloader.updateKnownTotal(total)
+                if let id = proxyRegistry.id(for: info.info) {
+                    proxyRegistry.updateTotalLength(total, for: id)
+                }
+            }
         }
         // 代理启用且媒体已成功注册时，用本地 HTTP URL 替换 CDN 地址；
         // 保留原 Range、分段持续时间和全部 HLS 标签。SIDX 失败回退分支保持直连。
@@ -289,9 +356,12 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
         masterPlaylist.append(content)
 
         // 只有在真正添加音轨时才更新状态
+        if isFirst {
+            primaryAudioInfo = info
+        }
         hasAudioInMasterListAdded = true
         audioRenditionIndex += 1
-        videoInfo.append(PlaybackInfo(info: info, url: url, duration: duration))
+        videoInfo.append(PlaybackInfo(info: info, url: url, duration: duration, isVideo: false))
     }
 
     private func addAudioPlayBackInfo(codec: String, bandwidth: Int, duration: Int, url: String) {
@@ -461,25 +531,37 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
 
         if Settings.losslessAudio {
             if let audios = info.dash.dolby?.audio {
-                // 只添加第一个杜比音频流的第一个 URL
-                if let firstAudio = audios.first,
-                   let firstUrl = BVideoUrlUtils.sortUrls(base: firstAudio.base_url, backup: firstAudio.backup_url).first
-                {
-                    addAudioPlayBackInfo(info: firstAudio, url: firstUrl, duration: info.dash.duration)
+                // 只添加第一个杜比音频流（优先匹配 preferredHost）
+                if let firstAudio = audios.first {
+                    let urls = BVideoUrlUtils.sortUrls(base: firstAudio.base_url, backup: firstAudio.backup_url)
+                    let chosenUrl = preferredHost.flatMap { host in
+                        urls.first { URLComponents(string: $0)?.host == host }
+                    } ?? urls.first
+                    if let chosenUrl {
+                        addAudioPlayBackInfo(info: firstAudio, url: chosenUrl, duration: info.dash.duration)
+                    }
                 }
-            } else if let audio = info.dash.flac?.audio,
-                      let firstUrl = audio.playableURLs.first
-            {
-                // 只添加第一个 FLAC 音频 URL
-                addAudioPlayBackInfo(info: audio, url: firstUrl, duration: info.dash.duration)
+            } else if let audio = info.dash.flac?.audio {
+                // 只添加第一个 FLAC 音频流（优先匹配 preferredHost）
+                let urls = audio.playableURLs
+                let chosenUrl = preferredHost.flatMap { host in
+                    urls.first { URLComponents(string: $0)?.host == host }
+                } ?? urls.first
+                if let chosenUrl {
+                    addAudioPlayBackInfo(info: audio, url: chosenUrl, duration: info.dash.duration)
+                }
             }
         }
 
-        // 只添加第一个普通音频流的第一个 URL
-        if let firstAudio = info.dash.audio?.first,
-           let firstUrl = firstAudio.playableURLs.first
-        {
-            addAudioPlayBackInfo(info: firstAudio, url: firstUrl, duration: info.dash.duration)
+        // 只添加第一个普通音频流（优先匹配 preferredHost）
+        if let firstAudio = info.dash.audio?.first {
+            let urls = firstAudio.playableURLs
+            let chosenUrl = preferredHost.flatMap { host in
+                urls.first { URLComponents(string: $0)?.host == host }
+            } ?? urls.first
+            if let chosenUrl {
+                addAudioPlayBackInfo(info: firstAudio, url: chosenUrl, duration: info.dash.duration)
+            }
         }
 
         if hasSubtitle || transportMode != .direct {
@@ -506,15 +588,8 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
             }
         }
 
-        // i-frame
-        if let video = videos.last, let url = video.playableURLs.first {
-            let media = """
-            #EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=\(Self.peakBandwidth(forAverage: video.bandwidth)),RESOLUTION=\(video.width!)x\(video.height!),URI="\(URLs.customDashPrefix)\(videoInfo.count)"
-
-            """
-            masterPlaylist.append(media)
-            videoInfo.append(PlaybackInfo(info: video, url: url, duration: info.dash.duration))
-        }
+        // 不再输出指向普通 VOD 播放列表的 #EXT-X-I-FRAME-STREAM-INF：
+        // 它缺少 #EXT-X-I-FRAMES-ONLY 且指向完整大体积分片，会导致 tvOS 拖动进度条时 CoreMedia 卡顿重试。
 
         masterPlaylist.append("\n#EXT-X-ENDLIST\n")
 
@@ -522,8 +597,23 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
     }
 
     func prewarmPrimaryVideoIndex() async {
-        guard let firstVideo = videoInfo.first else { return }
-        _ = await segmentInfoCache.sidx(from: firstVideo.info, preferredHost: preferredHost)
+        var targets = [VideoPlayURLInfo.DashInfo.DashMediaInfo]()
+        if let firstVideo = videoInfo.first(where: { $0.isVideo })?.info {
+            targets.append(firstVideo)
+        }
+        if let primaryAudioInfo, !targets.contains(primaryAudioInfo) {
+            targets.append(primaryAudioInfo)
+        }
+        guard !targets.isEmpty else { return }
+        let cache = segmentInfoCache
+        let host = preferredHost
+        await withTaskGroup(of: Void.self) { group in
+            for target in targets {
+                group.addTask {
+                    _ = await cache.sidx(from: target, preferredHost: host)
+                }
+            }
+        }
     }
 
     func cancelPendingIndexLoads() {
@@ -658,7 +748,9 @@ private extension BilibiliVideoResourceLoaderDelegate {
         for entry in videoInfo {
             let media = entry.info
             guard seen.insert(media).inserted else { continue }
-            let candidates = media.playableURLs
+            let all = media.playableURLs
+            let nonPCDN = all.filter { !BVideoUrlUtils.isPCDN($0) }
+            let candidates = nonPCDN.isEmpty ? all : nonPCDN
             guard !candidates.isEmpty else { continue }
             let mode: MediaTransportMode = transportMode == .accelerated ? .accelerated : .proxy
             let downloader = MediaRangeDownloader(candidates: candidates, referer: referer, mode: mode)
@@ -944,6 +1036,8 @@ actor SidxDownloader {
         let url: String
         /// 索引区间的原始字节（等价性验证的信任锚点，不参与播放数据）。
         let indexBytes: Data
+        /// 从 Content-Range 解析到的文件总长度，供本地代理首包使用。
+        let totalLength: Int64?
     }
 
     private enum CacheEntry {
@@ -1050,16 +1144,21 @@ actor SidxDownloader {
             guard !Task.isCancelled else { return nil }
             let host = URLComponents(string: url)?.host ?? url
             let start = Date()
-            if let res = try? await Self.session.request(url,
-                                                         headers: ["Range": "bytes=\(range)",
-                                                                   "Referer": "https://www.bilibili.com/"])
-                .serializingData().result.get(),
-                !Task.isCancelled,
-                let segment = SidxParseUtil.processIndexData(data: res),
-                !segment.segments.isEmpty
+            let response = await Self.session.request(url,
+                                                      headers: ["Range": "bytes=\(range)",
+                                                                "Referer": "https://www.bilibili.com/"])
+                .serializingData().response
+            if case let .success(res) = response.result,
+               !Task.isCancelled,
+               let segment = SidxParseUtil.processIndexData(data: res),
+               !segment.segments.isEmpty
             {
+                let totalLength = response.response?
+                    .value(forHTTPHeaderField: "Content-Range")
+                    .flatMap(MediaRangeParsing.parseContentRange)?
+                    .total
                 Logger.info("sidx ok in \(elapsedMs(since: start))ms from \(host)")
-                return SidxResult(sidx: segment, url: url, indexBytes: res)
+                return SidxResult(sidx: segment, url: url, indexBytes: res, totalLength: totalLength)
             }
             Logger.warn("sidx download failed in \(elapsedMs(since: start))ms on \(host), try next url")
         }

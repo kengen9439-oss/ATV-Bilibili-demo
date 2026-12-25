@@ -371,6 +371,7 @@ extension TabBarCustomizationViewController: UICollectionViewDelegate {
 class TabBarTileCell: BLMotionCollectionViewCell {
     static let reuseID = String(describing: TabBarTileCell.self)
     private var isBeingEdited = false
+    private let blurView = BLTheme.makeGlassView(cornerRadius: 18)
 
     private let titleLabel: UILabel = {
         let l = UILabel()
@@ -422,16 +423,18 @@ class TabBarTileCell: BLMotionCollectionViewCell {
     }
 
     private func setupView() {
-        contentView.layer.cornerRadius = 16
-        contentView.layer.cornerCurve = .continuous
-        contentView.clipsToBounds = true
+        blurView.isUserInteractionEnabled = false
+        contentView.addSubview(blurView)
+        blurView.snp.makeConstraints { make in
+            make.edges.equalToSuperview()
+        }
 
         layer.shadowColor = UIColor.black.cgColor
         layer.shadowOffset = CGSize(width: 0, height: 8)
-        layer.shadowRadius = 12
+        layer.shadowRadius = 16
         layer.shadowOpacity = 0
 
-        contentView.addSubview(titleLabel)
+        blurView.contentView.addSubview(titleLabel)
 
         titleLabel.snp.makeConstraints { make in
             make.center.equalToSuperview()
@@ -450,16 +453,16 @@ class TabBarTileCell: BLMotionCollectionViewCell {
 
     private func updateAppearance() {
         if isFocused {
-            contentView.backgroundColor = BLTheme.focusSurface
-            contentView.layer.borderWidth = isBeingEdited ? 3.0 : 1.5
-            contentView.layer.borderColor = BLTheme.accentPink.cgColor
+            blurView.contentView.backgroundColor = BLTheme.focusSurface
+            blurView.layer.borderWidth = isBeingEdited ? 3.0 : 1.5
+            blurView.layer.borderColor = isBeingEdited ? BLTheme.accentPink.cgColor : BLTheme.focusBorder.cgColor
             titleLabel.textColor = BLTheme.textOnLight
-            layer.shadowColor = BLTheme.accentPink.cgColor
-            layer.shadowOpacity = 0.3
+            layer.shadowColor = UIColor.black.cgColor
+            layer.shadowOpacity = 0.35
         } else {
-            contentView.backgroundColor = BLTheme.glassSurface
-            contentView.layer.borderWidth = isBeingEdited ? 3.0 : 1.0
-            contentView.layer.borderColor = isBeingEdited ? BLTheme.accentPink.cgColor : BLTheme.hairlineBorder.cgColor
+            blurView.contentView.backgroundColor = isBeingEdited ? BLTheme.accentPink.withAlphaComponent(0.22) : BLTheme.glassTintSubtle
+            blurView.layer.borderWidth = isBeingEdited ? 3.0 : 1.0
+            blurView.layer.borderColor = isBeingEdited ? BLTheme.accentPink.cgColor : BLTheme.glassRim.cgColor
             titleLabel.textColor = BLTheme.textPrimary
             layer.shadowOpacity = 0
         }

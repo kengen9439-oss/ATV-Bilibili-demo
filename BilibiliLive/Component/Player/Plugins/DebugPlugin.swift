@@ -9,6 +9,7 @@ import AVKit
 import UIKit
 
 class DebugPlugin: NSObject, CommonPlayerPlugin {
+    private var debugContainer: UIVisualEffectView?
     private var debugView: UILabel?
     private weak var containerView: UIView?
     private var debugTimer: Timer?
@@ -58,20 +59,30 @@ class DebugPlugin: NSObject, CommonPlayerPlugin {
     }
 
     private func startDebug() {
-        if debugView == nil {
-            debugView = UILabel()
-            debugView?.backgroundColor = UIColor.black.withAlphaComponent(0.8)
-            debugView?.textColor = UIColor.white
-            containerView?.addSubview(debugView!)
-            debugView?.numberOfLines = 0
-            debugView?.font = UIFont.systemFont(ofSize: 26)
-            debugView?.snp.makeConstraints { make in
-                make.top.equalToSuperview().offset(12)
-                make.right.equalToSuperview().offset(-12)
+        if debugContainer == nil {
+            let glass = BLTheme.makeGlassView(cornerRadius: 16,
+                                              tint: BLTheme.glassTintHUD,
+                                              borderColor: BLTheme.glassRim)
+            glass.isUserInteractionEnabled = false
+            let label = UILabel()
+            label.backgroundColor = .clear
+            label.textColor = BLTheme.textPrimary
+            label.numberOfLines = 0
+            label.font = UIFont.monospacedSystemFont(ofSize: 22, weight: .regular)
+            glass.contentView.addSubview(label)
+            label.snp.makeConstraints { make in
+                make.edges.equalToSuperview().inset(18)
+            }
+            containerView?.addSubview(glass)
+            glass.snp.makeConstraints { make in
+                make.top.equalToSuperview().offset(18)
+                make.right.equalToSuperview().offset(-18)
                 make.width.equalTo(800)
             }
+            debugContainer = glass
+            debugView = label
         }
-        debugView?.isHidden = false
+        debugContainer?.isHidden = false
         debugTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             let info = self?.fetchDebugInfo()
             self?.debugView?.text = info
@@ -81,7 +92,7 @@ class DebugPlugin: NSObject, CommonPlayerPlugin {
     private func stopDebug() {
         debugTimer?.invalidate()
         debugTimer = nil
-        debugView?.isHidden = true
+        debugContainer?.isHidden = true
     }
 
     private func fetchDebugInfo() -> String {

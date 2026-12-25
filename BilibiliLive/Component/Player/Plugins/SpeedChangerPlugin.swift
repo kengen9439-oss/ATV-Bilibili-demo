@@ -8,6 +8,7 @@
 import AVKit
 
 class SpeedChangerPlugin: NSObject, CommonPlayerPlugin {
+    private var notifyContainer: UIVisualEffectView?
     private var notifyView: UILabel?
     private weak var containerView: UIView?
     private weak var player: AVPlayer?
@@ -22,9 +23,9 @@ class SpeedChangerPlugin: NSObject, CommonPlayerPlugin {
 
     private func fadeOutNotifyView() {
         UIView.animate(withDuration: 1.0, animations: {
-            self.notifyView?.alpha = 0.0 // Fade out to invisible
+            self.notifyContainer?.alpha = 0.0
         }) { _ in
-            self.notifyView?.removeFromSuperview() // Optionally remove from superview after fading out
+            self.notifyContainer?.removeFromSuperview()
         }
     }
 
@@ -49,24 +50,30 @@ class SpeedChangerPlugin: NSObject, CommonPlayerPlugin {
         // 只有在速度不为默认值1时才显示提示
         guard currentPlaySpeed != .default else { return }
 
-        if notifyView == nil {
-            notifyView = UILabel()
-            notifyView?.backgroundColor = UIColor.black.withAlphaComponent(0.3)
-            notifyView?.textColor = UIColor.white
-            containerView?.addSubview(notifyView!)
-            notifyView?.numberOfLines = 0
-            notifyView?.layer.cornerRadius = 10 // Set the corner radius
-            notifyView?.layer.masksToBounds = true // Enable masks to bounds
-            notifyView?.font = UIFont.systemFont(ofSize: 26)
-            notifyView?.textAlignment = NSTextAlignment.center
-            notifyView?.snp.makeConstraints { make in
-                // make.bottom.equalToSuperview().inset(20) // 20 points from the bottom
-                make.center.equalToSuperview() // Center horizontally
-                make.width.equalTo(300) // Set a width (optional)
-                make.height.equalTo(60) // Set a height (optional)
+        if notifyContainer == nil {
+            let glass = BLTheme.makeGlassView(cornerRadius: 18,
+                                              tint: BLTheme.glassTintHUD,
+                                              borderColor: BLTheme.glassRimStrong)
+            glass.isUserInteractionEnabled = false
+            let label = UILabel()
+            label.backgroundColor = .clear
+            label.textColor = BLTheme.textPrimary
+            label.numberOfLines = 0
+            label.font = UIFont.systemFont(ofSize: 26, weight: .medium)
+            label.textAlignment = .center
+            glass.contentView.addSubview(label)
+            label.snp.makeConstraints { make in
+                make.edges.equalToSuperview().inset(UIEdgeInsets(top: 16, left: 32, bottom: 16, right: 32))
             }
+            containerView?.addSubview(glass)
+            glass.snp.makeConstraints { make in
+                make.center.equalToSuperview()
+            }
+            notifyContainer = glass
+            notifyView = label
         }
-        notifyView?.isHidden = false
+        notifyContainer?.alpha = 1.0
+        notifyContainer?.isHidden = false
         notifyView?.text = "播放速度设置为 \(currentPlaySpeed.name)"
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {

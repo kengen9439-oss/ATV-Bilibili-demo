@@ -29,23 +29,13 @@ class PersonalViewController: UIViewController, BLTabBarContentVCProtocol {
         return view
     }()
 
-    private let headerDividerView: UIView = {
-        let view = UIView()
-        view.backgroundColor = UIColor(white: 1.0, alpha: 0.08)
-        return view
-    }()
-
     private let sidebarDividerView: UIView = {
         let view = UIView()
         view.backgroundColor = UIColor(white: 1.0, alpha: 0.08)
         return view
     }()
 
-    private let profileContainerView: UIView = {
-        let view = UIView()
-        view.translatesAutoresizingMaskIntoConstraints = false
-        return view
-    }()
+    private let profileBlurView = BLTheme.makeGlassView(cornerRadius: 18)
 
     private let contentView: UIView = {
         let view = UIView()
@@ -219,12 +209,11 @@ class PersonalViewController: UIViewController, BLTabBarContentVCProtocol {
         view.addSubview(sidebarDividerView)
         view.addSubview(contentView)
 
-        leftContainerView.addSubview(profileContainerView)
-        leftContainerView.addSubview(headerDividerView)
+        leftContainerView.addSubview(profileBlurView)
         leftContainerView.addSubview(leftCollectionView)
 
-        profileContainerView.addSubview(avatarImageView)
-        profileContainerView.addSubview(usernameLabel)
+        profileBlurView.contentView.addSubview(avatarImageView)
+        profileBlurView.contentView.addSubview(usernameLabel)
 
         leftCollectionView.delegate = self
         leftCollectionView.dataSource = self
@@ -249,9 +238,10 @@ class PersonalViewController: UIViewController, BLTabBarContentVCProtocol {
             make.trailing.bottom.equalToSuperview()
         }
 
-        profileContainerView.snp.makeConstraints { make in
-            make.leading.top.trailing.equalToSuperview()
-            make.height.equalTo(104)
+        profileBlurView.snp.makeConstraints { make in
+            make.leading.trailing.equalToSuperview().inset(8)
+            make.top.equalToSuperview()
+            make.height.equalTo(100)
         }
 
         avatarImageView.snp.makeConstraints { make in
@@ -266,15 +256,9 @@ class PersonalViewController: UIViewController, BLTabBarContentVCProtocol {
             make.centerY.equalTo(avatarImageView.snp.centerY)
         }
 
-        headerDividerView.snp.makeConstraints { make in
-            make.top.equalTo(profileContainerView.snp.bottom)
-            make.leading.trailing.equalToSuperview().inset(16)
-            make.height.equalTo(1)
-        }
-
         leftCollectionView.snp.makeConstraints { make in
             make.leading.trailing.bottom.equalToSuperview()
-            make.top.equalTo(headerDividerView.snp.bottom)
+            make.top.equalTo(profileBlurView.snp.bottom)
         }
     }
 }

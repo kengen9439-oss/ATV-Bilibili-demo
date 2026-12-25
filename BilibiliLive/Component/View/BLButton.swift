@@ -125,7 +125,7 @@ class BLCustomTextButton: BLButton {
 
     override func setup() {
         super.setup()
-        effectView.layer.cornerRadius = 10
+        effectView.layer.cornerRadius = 14
         effectView.contentView.addSubview(titleLabel)
         titleLabel.snp.makeConstraints { make in
             make.top.bottom.equalToSuperview().inset(10)
@@ -170,10 +170,11 @@ class BLButton: UIControl {
         selectedWhiteView.isHidden = !isFocused
         addSubview(effectView)
         effectView.isUserInteractionEnabled = false
+        effectView.contentView.backgroundColor = BLTheme.glassTintSubtle
         effectView.layer.cornerRadius = 14
         effectView.layer.cornerCurve = .continuous
         effectView.layer.borderWidth = 1
-        effectView.layer.borderColor = BLTheme.hairlineBorder.cgColor
+        effectView.layer.borderColor = BLTheme.glassRim.cgColor
         effectView.clipsToBounds = true
         effectView.snp.makeConstraints { make in
             make.top.leading.trailing.equalToSuperview()
@@ -202,18 +203,18 @@ class BLButton: UIControl {
                 self.transform = CGAffineTransformMakeScale(1.1, 1.1)
                 let scaleDiff = (self.bounds.size.height * 1.1 - self.bounds.size.height) / 2
                 self.transform = CGAffineTransformTranslate(self.transform, 0, -scaleDiff)
-                self.effectView.layer.borderColor = BLTheme.accentPink.withAlphaComponent(0.8).cgColor
-                self.layer.shadowColor = BLTheme.accentPink.cgColor
+                self.effectView.layer.borderColor = BLTheme.focusBorder.cgColor
+                self.layer.shadowColor = UIColor.black.cgColor
                 self.layer.shadowOffset = CGSizeMake(0, 10)
-                self.layer.shadowOpacity = 0.25
-                self.layer.shadowRadius = 20.0
+                self.layer.shadowOpacity = 0.35
+                self.layer.shadowRadius = 18.0
                 self.addMotionEffect(self.motionEffect)
             }
         } else {
             selectedWhiteView.isHidden = true
             coordinator.addCoordinatedAnimations {
                 self.transform = CGAffineTransformIdentity
-                self.effectView.layer.borderColor = BLTheme.hairlineBorder.cgColor
+                self.effectView.layer.borderColor = BLTheme.glassRim.cgColor
                 self.layer.shadowOpacity = 0
                 self.layer.shadowOffset = CGSizeMake(0, 0)
                 self.removeMotionEffect(self.motionEffect)
