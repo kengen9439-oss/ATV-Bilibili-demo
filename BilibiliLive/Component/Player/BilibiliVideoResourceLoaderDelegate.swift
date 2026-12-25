@@ -336,6 +336,11 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
     private(set) var httpPort = 0
     private(set) var isHDR = false
     private(set) var primaryVideoCodecSummary = ""
+    private(set) var primaryVideoWidth: Int = 0
+    private(set) var primaryVideoHeight: Int = 0
+    private(set) var primaryVideoFrameRate: Float = 0
+    private(set) var primaryHDRTransfer: Int?
+    private(set) var isDolbyVision = false
     /// 首选视频流的全部 CDN 候选，按 host 去重，供 CDNDiagnostics 实测
     private(set) var cdnCandidates = [String]()
     /// 首选视频流的声明带宽（bps），access log 的 indicatedBitrate 尚未就绪时作健康检测兜底
@@ -449,6 +454,11 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
         iframeStreamInfo = nil
         isHDR = false
         primaryVideoCodecSummary = ""
+        primaryVideoWidth = 0
+        primaryVideoHeight = 0
+        primaryVideoFrameRate = 0
+        primaryHDRTransfer = nil
+        isDolbyVision = false
         proxyAvailable = false
         proxyRegistry.removeAll()
         clearInitSegments()
@@ -589,7 +599,7 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
             var supplementCodecs = normalized.supplemental
             let videoRange = normalized.videoRange
             var framerate = Self.normalizedHLSFrameRate(info.frame_rate)
-            if spec.isHDR10 && hdrStrategy == .rawUpstreamCompat {
+            if spec.isHDR10 {
                 if let value = Double(framerate), value > 30 {
                     framerate = "30"
                 }
@@ -983,6 +993,10 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
         collectCDNCandidates(from: videos.first)
         if let primary = videos.first {
             primaryVideoCodecSummary = "qn=\(primary.id) \(primary.width ?? 0)x\(primary.height ?? 0) \(primary.codecs) fps=\(primary.frame_rate ?? "-") \(primary.bandwidth / 1000)kbps"
+            primaryVideoWidth = primary.width ?? 0
+            primaryVideoHeight = primary.height ?? 0
+            primaryVideoFrameRate = Float(Double(Self.normalizedHLSFrameRate(primary.frame_rate)) ?? 0)
+            isDolbyVision = (primary.id == MediaQualityEnum.quality_hdr_dolby.qn) || primary.codecs.lowercased().hasPrefix("dvh")
         }
 
         // 每条视频流在播放列表中只添加 1 次（优先匹配 preferredHost），避免重复条目干扰 AVPlayer ABR；
@@ -1121,6 +1135,7 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
             setHDRInitDiagnostic(summary)
             Logger.info("[hdr] init inspection: \(summary)")
         }
+        primaryHDRTransfer = videoStreamSpecs.first?.detectedTransfer
         rebuildMasterPlaylist()
         Logger.debug("rebuilt masterPlaylist after hdr init patch: \(masterPlaylist)")
     }

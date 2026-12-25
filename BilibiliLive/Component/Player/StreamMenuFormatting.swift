@@ -346,6 +346,13 @@ enum StreamMenuFormatting {
         if let height, height > 2160 {
             return false
         }
+        // Apple TV 4K (1st Gen, A1842) hardware H.264/AVC decoder only supports up to 1080p60.
+        // 4K AVC (avc1.640033/34) fails with AVErrorIncompatibleAsset (-11848).
+        if lower.hasPrefix("avc") {
+            if id >= 120 || (width ?? 0) > 2560 || (height ?? 0) > 1440 || lower.hasPrefix("avc1.640033") || lower.hasPrefix("avc1.640034") {
+                return false
+            }
+        }
         return true
     }
 

@@ -6,6 +6,7 @@
 //
 
 import AVKit
+import CoreMedia
 import SnapKit
 import UIKit
 
@@ -39,6 +40,9 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
 
     private var recoveryStage: RecoveryStage = .initial
     private var hdrRecoveryNotes = [String]()
+    private var didManuallyApplyDisplayCriteria = false
+    private var displayMatchDebugStatus = ""
+    private var isShowingTransientToast = false
     // 记录最近一次实际用于加载的 maxQuality/streamIndex，host 切换时原样复用，
     // 不去动用户当前的画质模式（自动多档 fallback 还是手动锁定某一档）
     private var lastMaxQuality: Int?
@@ -133,7 +137,7 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         containerView = container
     }
 
-    private func showFallbackToast(_ text: String, duration: TimeInterval = 3.2) {
+    private func showFallbackToast(_ text: String, duration: TimeInterval = 3.2, isTransient: Bool = false) {
         guard let containerView else { return }
         if fallbackToastView == nil {
             let glass = BLTheme.makeGlassView(cornerRadius: 18,
@@ -163,6 +167,7 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         }
 
         fallbackToastHideWorkItem?.cancel()
+        isShowingTransientToast = isTransient
         fallbackToastView?.layer.borderColor = BLTheme.accentColor.withAlphaComponent(0.65).cgColor
         (fallbackToastView?.contentView.viewWithTag(9001) as? UILabel)?.text = text
         fallbackToastView?.isHidden = false
@@ -171,6 +176,7 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         }
 
         let workItem = DispatchWorkItem { [weak self] in
+            self?.isShowingTransientToast = false
             UIView.animate(withDuration: 0.25, animations: {
                 self?.fallbackToastView?.alpha = 0
             }, completion: { _ in
@@ -179,6 +185,23 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         }
         fallbackToastHideWorkItem = workItem
         DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: workItem)
+    }
+
+    private func hideFallbackToast(animated: Bool = true) {
+        fallbackToastHideWorkItem?.cancel()
+        fallbackToastHideWorkItem = nil
+        isShowingTransientToast = false
+        guard let toast = fallbackToastView, !toast.isHidden else { return }
+        if animated {
+            UIView.animate(withDuration: 0.2, animations: {
+                toast.alpha = 0
+            }, completion: { _ in
+                toast.isHidden = true
+            })
+        } else {
+            toast.alpha = 0
+            toast.isHidden = true
+        }
     }
 
     private func startStartupWatchdog(generation: Int) {
@@ -233,6 +256,9 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         if !hdrRecoveryNotes.isEmpty {
             lines.append("hdr notes: \(hdrRecoveryNotes.joined(separator: " | "))")
         }
+        if !displayMatchDebugStatus.isEmpty {
+            lines.append("display: \(displayMatchDebugStatus)")
+        }
         if let mode = playerDelegate?.effectiveTransportMode, mode != .direct {
             lines.append("transport: \(mode == .accelerated ? "accel" : "proxy")")
         }
@@ -286,7 +312,7 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
             hdrRecoveryNotes.append(note)
             recoveryStage = .hdrRawCompat
             Logger.info("[hdr] \(note) -> 尝试原生兼容模式")
-            showFallbackToast("HDR 尝试原生兼容模式...", duration: 2.4)
+            showFallbackToast("HDR 尝试原生兼容模式...", duration: 2.4, isTransient: true)
             await recoverWithStream(streamIndex: lastStreamIndex,
                                     maxQuality: lastMaxQuality,
                                     preferredHost: nil,
@@ -485,6 +511,9 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
     func playerDidStart(player _: AVPlayer) {
         startupWatchdogTask?.cancel()
         startupWatchdogTask = nil
+        if isShowingTransientToast {
+            hideFallbackToast(animated: true)
+        }
         startNetworkLogging()
         playerDelegate?.prewarmIFrameIndexInBackground()
     }
@@ -505,7 +534,6 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         persistCurrentProgress(player: player, reportToServer: true, minReportDelta: 1)
         startupWatchdogTask?.cancel()
         startupWatchdogTask = nil
-        fallbackToastHideWorkItem?.cancel()
         stopNetworkLogging()
         player.pause()
         player.replaceCurrentItem(with: nil)
@@ -779,11 +807,13 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
 
     func playerDidDismiss(playerVC: AVPlayerViewController) {
         persistCurrentProgress(player: playerVC.player, reportToServer: true, minReportDelta: 1)
+        resetManualDisplayCriteriaIfNeeded()
     }
 
     func playerWillCleanUp(playerVC: AVPlayerViewController) {
         persistCurrentProgress(player: playerVC.player, reportToServer: true, minReportDelta: 1)
         pendingInitialSeekPos = nil
+        resetManualDisplayCriteriaIfNeeded()
         (playerVC.parent as? CommonPlayerViewController)?.autoPlayWhenReady = true
         invalidatePendingLoad(tearingDown: true)
     }
@@ -841,7 +871,7 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         loadGeneration += 1
         playerDelegate = nil
         if tearingDown {
-            fallbackToastHideWorkItem?.cancel()
+            hideFallbackToast(animated: false)
             playerVC = nil
         }
     }
@@ -888,9 +918,16 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         // 此时不得按加速处理（否则卡顿会被误送入加速恢复流程）。
         transportMode = delegate.effectiveTransportMode
 
-        // AVKit 不允许在同一场全屏播放里反复切换该属性，因此只在首次装配资源时计算一次。
-        if !isQualitySwitch {
-            playerVC.appliesPreferredDisplayCriteriaAutomatically = shouldApplyContentMatch(delegate: delegate)
+        if delegate.isHDR && shouldApplyContentMatch(delegate: delegate) {
+            playerVC.appliesPreferredDisplayCriteriaAutomatically = false
+        } else {
+            if didManuallyApplyDisplayCriteria {
+                resetManualDisplayCriteriaIfNeeded()
+            }
+            // AVKit 不允许在同一场全屏播放里反复切换该属性，因此只在首次装配资源时计算一次。
+            if !isQualitySwitch {
+                playerVC.appliesPreferredDisplayCriteriaAutomatically = shouldApplyContentMatch(delegate: delegate)
+            }
         }
 
         await prepare(toPlay: asset, generation: generation)
@@ -1074,12 +1111,124 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         return delegate.isHDR == true
     }
 
+    private func resolveDisplayManager() -> AVDisplayManager? {
+        if let manager = playerVC?.view.window?.avDisplayManager {
+            return manager
+        }
+        let window = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow)
+        return window?.avDisplayManager
+    }
+
+    private func makeHDRDisplayCriteria(delegate: BilibiliVideoResourceLoaderDelegate) -> AVDisplayCriteria? {
+        if #available(tvOS 17.0, *) {
+            let width = Int32(delegate.primaryVideoWidth > 0 ? delegate.primaryVideoWidth : 3840)
+            let height = Int32(delegate.primaryVideoHeight > 0 ? delegate.primaryVideoHeight : 2160)
+            let transfer: CFString = (delegate.primaryHDRTransfer == 18)
+                ? kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG
+                : kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ
+            let extensions: [CFString: Any] = [
+                kCMFormatDescriptionExtension_ColorPrimaries: kCMFormatDescriptionColorPrimaries_ITU_R_2020,
+                kCMFormatDescriptionExtension_TransferFunction: transfer,
+                kCMFormatDescriptionExtension_YCbCrMatrix: kCMFormatDescriptionYCbCrMatrix_ITU_R_2020,
+            ]
+            var formatDesc: CMFormatDescription?
+            let status = CMVideoFormatDescriptionCreate(
+                allocator: kCFAllocatorDefault,
+                codecType: kCMVideoCodecType_HEVC,
+                width: width,
+                height: height,
+                extensions: extensions as CFDictionary,
+                formatDescriptionOut: &formatDesc
+            )
+            if status == noErr, let formatDesc {
+                // For 24/25/30fps match native rate; for >30fps pass 0 so tvOS switches dynamic range
+                // to HDR at the TV's current supported 4K HDR refresh rate (50Hz or 60Hz) without failing on 50Hz HDMI.
+                let fps = delegate.primaryVideoFrameRate
+                let targetRate: Float = (fps > 0 && fps <= 30.5) ? fps : 0
+                return AVDisplayCriteria(refreshRate: targetRate, formatDescription: formatDesc)
+            }
+        }
+        return nil
+    }
+
+    @MainActor
+    private func preSwitchHDRDisplayIfNeeded(asset: AVURLAsset,
+                                             delegate: BilibiliVideoResourceLoaderDelegate,
+                                             playerVC: AVPlayerViewController,
+                                             generation: Int) async
+    {
+        if !delegate.isHDR {
+            if didManuallyApplyDisplayCriteria {
+                resetManualDisplayCriteriaIfNeeded()
+            }
+            return
+        }
+        guard shouldApplyContentMatch(delegate: delegate) else {
+            displayMatchDebugStatus = "contentMatch=off"
+            return
+        }
+        guard let displayManager = resolveDisplayManager() else {
+            displayMatchDebugStatus = "displayMgr=nil"
+            return
+        }
+        guard displayManager.isDisplayCriteriaMatchingEnabled else {
+            displayMatchDebugStatus = "matchEnabled=false"
+            return
+        }
+        playerVC.appliesPreferredDisplayCriteriaAutomatically = false
+
+        let criteria: AVDisplayCriteria?
+        if let manual = makeHDRDisplayCriteria(delegate: delegate) {
+            criteria = manual
+        } else {
+            criteria = try? await asset.load(.preferredDisplayCriteria)
+        }
+        guard !Task.isCancelled, loadGeneration == generation, let criteria else {
+            displayMatchDebugStatus = "criteria=nil"
+            return
+        }
+
+        displayManager.preferredDisplayCriteria = criteria
+        didManuallyApplyDisplayCriteria = true
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        guard !Task.isCancelled, loadGeneration == generation else { return }
+
+        var waitedMs = 0
+        while displayManager.isDisplayModeSwitchInProgress && waitedMs < 4500 {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            waitedMs += 100
+            guard !Task.isCancelled, loadGeneration == generation else { return }
+        }
+        if waitedMs > 0 {
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            guard !Task.isCancelled, loadGeneration == generation else { return }
+        }
+        displayMatchDebugStatus = "matchEnabled=true switched=\(waitedMs)ms"
+        Logger.info("[hdr] display criteria applied, switch wait=\(waitedMs)ms")
+    }
+
+    private func resetManualDisplayCriteriaIfNeeded() {
+        guard didManuallyApplyDisplayCriteria else { return }
+        didManuallyApplyDisplayCriteria = false
+        resolveDisplayManager()?.preferredDisplayCriteria = nil
+    }
+
     @MainActor
     func prepare(toPlay asset: AVURLAsset, generation: Int) async {
         guard loadGeneration == generation,
               !Task.isCancelled,
               let playerVC
         else { return }
+        if let delegate = playerDelegate {
+            await preSwitchHDRDisplayIfNeeded(asset: asset,
+                                              delegate: delegate,
+                                              playerVC: playerVC,
+                                              generation: generation)
+            guard loadGeneration == generation, !Task.isCancelled else { return }
+        }
         let playerItem = AVPlayerItem(asset: asset)
 
         // 设置 preferredPeakBitRate 为一个很高的值，让 AVPlayer 优先选择高码率流
