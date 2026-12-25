@@ -158,12 +158,14 @@ class UpCell: BLMotionCollectionViewCell {
         super.didUpdateFocus(in: context, with: coordinator)
         coordinator.addCoordinatedAnimations {
             self.blurView.contentView.backgroundColor = self.isFocused ? BLTheme.focusSurface : BLTheme.glassTintSubtle
-            self.blurView.layer.borderWidth = self.isFocused ? 1.5 : 1.0
+            self.blurView.layer.borderWidth = self.isFocused ? 2.0 : 1.0
             self.blurView.layer.borderColor = self.isFocused
                 ? BLTheme.focusBorder.cgColor
                 : BLTheme.glassRim.cgColor
-            self.nameLabel.textColor = self.isFocused ? BLTheme.textOnLight : BLTheme.textPrimary
-            self.despLabel.textColor = self.isFocused ? UIColor(hex: 0x3A3A44) : BLTheme.textSecondary
+            self.layer.shadowColor = self.isFocused ? BLTheme.focusGlowColor.cgColor : UIColor.black.cgColor
+            self.layer.shadowOpacity = self.isFocused ? BLTheme.focusShadowOpacity : 0
+            self.nameLabel.textColor = self.isFocused ? BLTheme.focusForeground : BLTheme.textPrimary
+            self.despLabel.textColor = self.isFocused ? BLTheme.focusSecondaryForeground : BLTheme.textSecondary
         }
         if isFocused {
             startScroll()

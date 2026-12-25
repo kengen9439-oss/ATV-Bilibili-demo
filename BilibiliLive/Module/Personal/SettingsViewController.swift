@@ -162,6 +162,19 @@ class SettingsViewController: UIViewController {
             }
 
             SectionModel(title: "界面") {
+                Actions(title: "主题与选中高亮色", message: "切换全站选中框、导航栏及高亮配色（即时生效）",
+                        current: Settings.themeAccentStyle.title,
+                        options: ThemeAccentStyle.allCases,
+                        optionString: ThemeAccentStyle.allCases.map({ $0.title }))
+                { [weak self] style in
+                    Settings.themeAccentStyle = style
+                    NotificationCenter.default.post(name: .themeAccentDidChange, object: nil)
+                    self?.collectionView.visibleCells.compactMap { $0 as? SettingsSwitchCell }.forEach { $0.updateColor() }
+                    self?.collectionView.visibleSupplementaryViews(ofKind: "header")
+                        .compactMap { $0 as? SettingsHeaderView }
+                        .forEach { $0.refreshAccent() }
+                }
+
                 Navigation(title: "自定义导航栏与「我的」顺序", desp: "排序 / 移动") { [weak self] in
                     let controller = TabBarCustomizationViewController()
                     self?.present(controller, animated: true)
@@ -490,30 +503,49 @@ class SettingsSwitchCell: BLMotionCollectionViewCell {
         let value = descLabel.text ?? ""
         let isOn = value == "开"
         let isOff = value == "关"
+        let isWhiteTheme = Settings.themeAccentStyle == .white
 
         if isFocused {
             blurView.contentView.backgroundColor = BLTheme.focusSurface
+            blurView.layer.borderWidth = 1.5
             blurView.layer.borderColor = BLTheme.focusBorder.cgColor
-            layer.shadowOpacity = 0.35
-            titleLabel.textColor = BLTheme.textOnLight
-            if isOn {
-                badgeView.backgroundColor = BLTheme.accentPink
-                descLabel.textColor = .white
-            } else if isOff {
-                badgeView.backgroundColor = UIColor(hex: 0x18181E, alpha: 0.10)
-                descLabel.textColor = UIColor(hex: 0x4A4A56)
+            layer.shadowColor = BLTheme.focusGlowColor.cgColor
+            layer.shadowOpacity = BLTheme.focusShadowOpacity
+            titleLabel.textColor = BLTheme.focusForeground
+            if isWhiteTheme {
+                if isOn {
+                    badgeView.backgroundColor = UIColor(hex: 0x18181E)
+                    descLabel.textColor = .white
+                } else if isOff {
+                    badgeView.backgroundColor = UIColor(hex: 0x18181E, alpha: 0.10)
+                    descLabel.textColor = UIColor(hex: 0x4A4A56)
+                } else {
+                    badgeView.backgroundColor = UIColor(hex: 0x18181E, alpha: 0.12)
+                    descLabel.textColor = BLTheme.textOnLight
+                }
             } else {
-                badgeView.backgroundColor = BLTheme.accentPink.withAlphaComponent(0.16)
-                descLabel.textColor = BLTheme.accentPink
+                if isOn {
+                    badgeView.backgroundColor = UIColor.white
+                    descLabel.textColor = BLTheme.accentColor
+                } else if isOff {
+                    badgeView.backgroundColor = UIColor.black.withAlphaComponent(0.20)
+                    descLabel.textColor = UIColor(white: 1.0, alpha: 0.85)
+                } else {
+                    badgeView.backgroundColor = UIColor.white.withAlphaComponent(0.24)
+                    descLabel.textColor = .white
+                }
             }
         } else {
             blurView.contentView.backgroundColor = BLTheme.glassTintSubtle
+            blurView.layer.borderWidth = 1.0
             blurView.layer.borderColor = BLTheme.glassRim.cgColor
             layer.shadowOpacity = 0
             titleLabel.textColor = BLTheme.textPrimary
             if isOn {
-                badgeView.backgroundColor = BLTheme.accentPink.withAlphaComponent(0.24)
-                descLabel.textColor = BLTheme.accentPink
+                badgeView.backgroundColor = isWhiteTheme
+                    ? UIColor.white.withAlphaComponent(0.22)
+                    : BLTheme.accentColor.withAlphaComponent(0.24)
+                descLabel.textColor = BLTheme.accentColor
             } else if isOff {
                 badgeView.backgroundColor = UIColor.white.withAlphaComponent(0.08)
                 descLabel.textColor = BLTheme.textMuted
@@ -539,8 +571,12 @@ class SettingsHeaderView: UICollectionReusableView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    func refreshAccent() {
+        accentPill.backgroundColor = BLTheme.accentColor
+    }
+
     func setup() {
-        accentPill.backgroundColor = BLTheme.accentPink
+        accentPill.backgroundColor = BLTheme.accentColor
         accentPill.layer.cornerRadius = 2
         accentPill.layer.cornerCurve = .continuous
         addSubview(accentPill)

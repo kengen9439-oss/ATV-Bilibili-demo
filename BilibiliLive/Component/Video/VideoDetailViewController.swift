@@ -857,16 +857,19 @@ class RelatedVideoCell: BLMotionCollectionViewCell {
 
     func update(data: any DisplayData) {
         titleLabel.text = data.title
-        imageView.kf.setImage(with: data.pic, options: [.processor(DownsamplingImageProcessor(size: CGSize(width: 360, height: 202)))])
+        imageView.kf.setImage(with: data.pic, options: [.processor(DownsamplingImageProcessor(size: CGSize(width: 640, height: 360)))])
     }
 
     override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
         super.didUpdateFocus(in: context, with: coordinator)
         coordinator.addCoordinatedAnimations {
-            self.imageView.layer.borderWidth = self.isFocused ? 2.5 : 1.0
+            self.imageView.layer.borderWidth = self.isFocused ? 3.5 : 1.0
             self.imageView.layer.borderColor = self.isFocused
                 ? BLTheme.focusBorder.cgColor
                 : BLTheme.hairlineBorder.cgColor
+            self.layer.shadowColor = self.isFocused ? BLTheme.focusGlowColor.cgColor : UIColor.black.cgColor
+            self.layer.shadowOpacity = self.isFocused ? BLTheme.focusShadowOpacity : 0
+            self.layer.shadowRadius = self.isFocused ? 22.0 : 0
             self.titleLabel.textColor = self.isFocused ? .white : BLTheme.textPrimary
         }
         if isFocused {
@@ -968,10 +971,12 @@ class NoteDetailView: UIControl {
         super.didUpdateFocus(in: context, with: coordinator)
         coordinator.addCoordinatedAnimations {
             self.backgroundView.contentView.backgroundColor = self.isFocused ? BLTheme.glassTintElevated : BLTheme.glassTintSubtle
+            self.backgroundView.layer.borderWidth = self.isFocused ? 2.5 : 1.0
             self.backgroundView.layer.borderColor = self.isFocused
                 ? BLTheme.focusBorder.cgColor
                 : BLTheme.glassRim.cgColor
-            self.layer.shadowOpacity = self.isFocused ? 0.35 : 0
+            self.layer.shadowColor = self.isFocused ? BLTheme.focusGlowColor.cgColor : UIColor.black.cgColor
+            self.layer.shadowOpacity = self.isFocused ? BLTheme.focusShadowOpacity : 0
             self.label.textColor = self.isFocused ? BLTheme.textPrimary : BLTheme.textSecondary
         }
     }

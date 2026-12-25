@@ -86,12 +86,12 @@ class BLCustomButton: BLButton {
     private func updateButton() {
         if isFocused {
             imageView.image = highLightImage ?? getImage()
-            imageView.tintColor = BLTheme.textOnLight
+            imageView.tintColor = BLTheme.focusForeground
             titleLabel.textColor = .white
         } else {
             imageView.image = getImage()
-            imageView.tintColor = isOn ? BLTheme.accentPink : .white
-            titleLabel.textColor = isOn ? BLTheme.accentPink : titleColor
+            imageView.tintColor = isOn ? BLTheme.accentColor : .white
+            titleLabel.textColor = isOn ? BLTheme.accentColor : titleColor
         }
     }
 
@@ -133,13 +133,13 @@ class BLCustomTextButton: BLButton {
         }
         titleLabel.text = title
         titleLabel.font = titleFont
-        titleLabel.textColor = isFocused ? titleSelectedColor : titleColor
+        titleLabel.textColor = isFocused ? BLTheme.focusForeground : titleColor
         titleLabel.setContentCompressionResistancePriority(.required, for: .vertical)
     }
 
     override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
         super.didUpdateFocus(in: context, with: coordinator)
-        titleLabel.textColor = isFocused ? titleSelectedColor : titleColor
+        titleLabel.textColor = isFocused ? BLTheme.focusForeground : titleColor
     }
 }
 
@@ -198,22 +198,25 @@ class BLButton: UIControl {
     override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
         super.didUpdateFocus(in: context, with: coordinator)
         if isFocused {
+            selectedWhiteView.backgroundColor = BLTheme.focusSurface
             selectedWhiteView.isHidden = false
             coordinator.addCoordinatedAnimations {
                 self.transform = CGAffineTransformMakeScale(1.1, 1.1)
                 let scaleDiff = (self.bounds.size.height * 1.1 - self.bounds.size.height) / 2
                 self.transform = CGAffineTransformTranslate(self.transform, 0, -scaleDiff)
+                self.effectView.layer.borderWidth = 2.0
                 self.effectView.layer.borderColor = BLTheme.focusBorder.cgColor
-                self.layer.shadowColor = UIColor.black.cgColor
+                self.layer.shadowColor = BLTheme.focusGlowColor.cgColor
                 self.layer.shadowOffset = CGSizeMake(0, 10)
-                self.layer.shadowOpacity = 0.35
-                self.layer.shadowRadius = 18.0
+                self.layer.shadowOpacity = BLTheme.focusShadowOpacity
+                self.layer.shadowRadius = 20.0
                 self.addMotionEffect(self.motionEffect)
             }
         } else {
             selectedWhiteView.isHidden = true
             coordinator.addCoordinatedAnimations {
                 self.transform = CGAffineTransformIdentity
+                self.effectView.layer.borderWidth = 1.0
                 self.effectView.layer.borderColor = BLTheme.glassRim.cgColor
                 self.layer.shadowOpacity = 0
                 self.layer.shadowOffset = CGSizeMake(0, 0)

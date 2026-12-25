@@ -18,9 +18,17 @@ class BLSettingLineCollectionViewCell: BLMotionCollectionViewCell {
         }
     }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
     override func setup() {
         super.setup()
         scaleFactor = 1.03
+        NotificationCenter.default.addObserver(self,
+                                               selector: #selector(handleThemeAccentChanged),
+                                               name: .themeAccentDidChange,
+                                               object: nil)
 
         layer.shadowColor = UIColor.black.cgColor
         layer.shadowOffset = CGSize(width: 0, height: 10)
@@ -64,27 +72,31 @@ class BLSettingLineCollectionViewCell: BLMotionCollectionViewCell {
         }
     }
 
+    @objc private func handleThemeAccentChanged() {
+        updateView(animated: false)
+    }
+
     func updateView(animated: Bool = false) {
         if isFocused {
             blurView.contentView.backgroundColor = BLTheme.focusSurface
-            blurView.layer.borderWidth = 1
+            blurView.layer.borderWidth = 1.5
             blurView.layer.borderColor = BLTheme.focusBorder.cgColor
-            titleLabel.textColor = BLTheme.textOnLight
+            titleLabel.textColor = BLTheme.focusForeground
             titleLabel.font = UIFont.systemFont(ofSize: 30, weight: .bold)
             indicatorBar.alpha = 1
-            indicatorBar.backgroundColor = BLTheme.accentPink
-            layer.shadowColor = UIColor.black.cgColor
-            layer.shadowOpacity = 0.35
-            layer.shadowRadius = 18
+            indicatorBar.backgroundColor = BLTheme.focusForeground
+            layer.shadowColor = BLTheme.focusGlowColor.cgColor
+            layer.shadowOpacity = BLTheme.focusShadowOpacity
+            layer.shadowRadius = 20
             layer.shadowOffset = CGSize(width: 0, height: 10)
         } else if isSelected {
-            blurView.contentView.backgroundColor = BLTheme.glassTintElevated
-            blurView.layer.borderWidth = 1
-            blurView.layer.borderColor = BLTheme.glassRimStrong.cgColor
+            blurView.contentView.backgroundColor = BLTheme.selectedTintFill
+            blurView.layer.borderWidth = 1.2
+            blurView.layer.borderColor = BLTheme.selectedTintBorder.cgColor
             titleLabel.textColor = .white
             titleLabel.font = UIFont.systemFont(ofSize: 30, weight: .semibold)
             indicatorBar.alpha = 1
-            indicatorBar.backgroundColor = BLTheme.accentPink
+            indicatorBar.backgroundColor = BLTheme.accentColor
             layer.shadowOpacity = 0
         } else {
             blurView.contentView.backgroundColor = BLTheme.glassTintSubtle

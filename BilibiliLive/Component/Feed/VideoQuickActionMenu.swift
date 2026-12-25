@@ -18,9 +18,31 @@ final class VideoQuickActionMenu {
 
     private init() {}
 
-    func present(aid: Int, title: String?, from presenter: UIViewController) {
+    func present(aid: Int,
+                 title: String?,
+                 cid: Int? = nil,
+                 ownerMid: Int? = nil,
+                 ownerName: String? = nil,
+                 from presenter: UIViewController)
+    {
         guard aid > 0 else { return }
         let alert = UIAlertController(title: title, message: nil, preferredStyle: .actionSheet)
+
+        alert.addAction(UIAlertAction(title: "查看详情与评论", style: .default) { [weak presenter] _ in
+            guard let presenter else { return }
+            let detailVC = VideoDetailViewController.create(aid: aid, cid: cid)
+            detailVC.present(from: presenter, direatlyEnterVideo: false)
+        })
+
+        if let ownerMid, ownerMid > 0 {
+            let upTitle = (ownerName?.isEmpty == false) ? "进入博主主页（\(ownerName!)）" : "进入博主主页"
+            alert.addAction(UIAlertAction(title: upTitle, style: .default) { [weak presenter] _ in
+                guard let presenter else { return }
+                let upSpaceVC = UpSpaceViewController()
+                upSpaceVC.mid = ownerMid
+                presenter.present(upSpaceVC, animated: true)
+            })
+        }
 
         if addedToViewAids.contains(aid) {
             alert.addAction(UIAlertAction(title: "移出稍后再看", style: .destructive) { [weak self, weak presenter] _ in

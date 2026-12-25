@@ -130,9 +130,10 @@ class BLOverlayView: UIView {
     // MARK: - Public API
 
     /// 设置角标
-    func setBadge(text: String?, color: UIColor = BLTheme.accentPink) {
+    func setBadge(text: String?, color: UIColor = BLTheme.accentColor) {
         if let text = text, !text.isEmpty {
             badgeLabel.text = text
+            badgeLabel.textColor = (color == BLTheme.accentColor) ? BLTheme.badgeTextColor : .white
             badgeContainer.backgroundColor = color
             badgeContainer.isHidden = false
         } else {
@@ -161,12 +162,11 @@ class BLOverlayView: UIView {
         // 配置角标
         if let badgeText = overlay.badge?.text, !badgeText.isEmpty {
             badgeLabel.text = badgeText
+            badgeLabel.textColor = overlay.badge?.color == nil ? BLTheme.badgeTextColor : .white
+            badgeContainer.backgroundColor = overlay.badge?.color ?? BLTheme.accentColor
             badgeContainer.isHidden = false
         } else {
             badgeContainer.isHidden = true
-        }
-        if let color = overlay.badge?.color {
-            badgeContainer.backgroundColor = color
         }
     }
 

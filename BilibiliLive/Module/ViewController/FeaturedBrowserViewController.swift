@@ -22,6 +22,7 @@ private extension ApiRequest.FeedResp.Items {
                             cid: cidValue,
                             title: title,
                             ownerName: ownerName,
+                            ownerMid: args.up_id,
                             coverURL: pic,
                             avatarURL: avatar,
                             durationText: cover_right_text ?? TimeInterval(durationValue).timeString(),
@@ -44,7 +45,7 @@ final class FeaturedBrowserViewController: FeedFlowBrowserViewController {
 
 final class FeaturedFeedFlowDataSource: FeedFlowDataSource {
     let title = "推荐"
-    let defaultPreviewHintText = "停留后自动预览，按确认键进入短视频流"
+    let defaultPreviewHintText = "确认键播放 · 长按看评论/UP主页 · 播放中下拉看评论与主页"
     let loadingHintText = "正在加载沉浸式推荐..."
     let emptyStateText = "当前可播放的短视频较少，请稍后重试"
     let emptyHintText = "可以在设置里调整沉浸式视频时长上限"

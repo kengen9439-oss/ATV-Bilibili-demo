@@ -99,14 +99,18 @@ final class VideoPlayerInfoActionCell: BLMotionCollectionViewCell {
 
     private func updateAppearance() {
         guard let viewModel else { return }
+        focusedBackgroundView.backgroundColor = BLTheme.focusSurface
         focusedBackgroundView.isHidden = !isFocused
         let iconName = viewModel.isOn ? viewModel.selectedImageName : viewModel.imageName
         imageView.image = UIImage(systemName: iconName)
-        let foregroundColor: UIColor = isFocused ? .black : .white
-        imageView.tintColor = (!isFocused && viewModel.isOn) ? BLTheme.accentPink : foregroundColor
+        let foregroundColor: UIColor = isFocused ? BLTheme.focusForeground : .white
+        imageView.tintColor = (!isFocused && viewModel.isOn) ? BLTheme.accentColor : foregroundColor
         titleLabel.textColor = foregroundColor
-        valueLabel.textColor = isFocused ? UIColor.black.withAlphaComponent(0.85) : UIColor.white.withAlphaComponent(0.8)
+        valueLabel.textColor = isFocused ? BLTheme.focusSecondaryForeground : UIColor.white.withAlphaComponent(0.8)
+        blurView.layer.borderWidth = isFocused ? 2.0 : 1.0
         blurView.layer.borderColor = isFocused ? BLTheme.focusBorder.cgColor : BLTheme.glassRim.cgColor
+        layer.shadowColor = isFocused ? BLTheme.focusGlowColor.cgColor : UIColor.black.cgColor
+        layer.shadowOpacity = isFocused ? BLTheme.focusShadowOpacity : 0
     }
 }
 
@@ -123,6 +127,8 @@ final class VideoPlayerActionInfoViewController: UIViewController {
         case follow
         case like
         case favorite
+        case upSpace
+        case videoDetail
 
         var title: String {
             switch self {
@@ -132,6 +138,10 @@ final class VideoPlayerActionInfoViewController: UIViewController {
                 return "点赞视频"
             case .favorite:
                 return "收藏视频"
+            case .upSpace:
+                return "博主主页"
+            case .videoDetail:
+                return "详情与评论"
             }
         }
 
@@ -143,6 +153,10 @@ final class VideoPlayerActionInfoViewController: UIViewController {
                 return "hand.thumbsup"
             case .favorite:
                 return "star"
+            case .upSpace:
+                return "person.crop.circle"
+            case .videoDetail:
+                return "text.bubble"
             }
         }
 
@@ -154,6 +168,10 @@ final class VideoPlayerActionInfoViewController: UIViewController {
                 return "hand.thumbsup.fill"
             case .favorite:
                 return "star.fill"
+            case .upSpace:
+                return "person.crop.circle.fill"
+            case .videoDetail:
+                return "text.bubble.fill"
             }
         }
     }
@@ -164,6 +182,9 @@ final class VideoPlayerActionInfoViewController: UIViewController {
         var valueText: String
         var countValue: Int?
     }
+
+    var onOpenUpSpace: ((Int) -> Void)?
+    var onOpenDetail: (() -> Void)?
 
     private let aid: Int
     private let ownerMid: Int
@@ -200,14 +221,29 @@ final class VideoPlayerActionInfoViewController: UIViewController {
     init(detail: VideoDetail?) {
         aid = detail?.View.aid ?? 0
         ownerMid = detail?.View.owner.mid ?? 0
+        let ownerName = detail?.View.owner.name ?? ""
         let followerText = "\((detail?.Card.follower ?? 0).numberString())粉丝"
         let likeCount = detail?.View.stat.like ?? 0
         let favoriteCount = detail?.View.stat.favorite ?? 0
-        entries = [
+        let replyCount = detail?.View.stat.reply ?? 0
+        var initialEntries = [
             Entry(kind: .follow, isOn: detail?.Card.following ?? false, valueText: followerText, countValue: nil),
             Entry(kind: .like, isOn: false, valueText: likeCount.numberString(), countValue: likeCount),
             Entry(kind: .favorite, isOn: false, valueText: favoriteCount.numberString(), countValue: favoriteCount),
         ]
+        if ownerMid > 0 {
+            initialEntries.append(Entry(kind: .upSpace,
+                                        isOn: false,
+                                        valueText: ownerName.isEmpty ? "进入主页" : ownerName,
+                                        countValue: nil))
+        }
+        if aid > 0 {
+            initialEntries.append(Entry(kind: .videoDetail,
+                                        isOn: false,
+                                        valueText: replyCount > 0 ? "\(replyCount.numberString())条评论" : "全部评论",
+                                        countValue: nil))
+        }
+        entries = initialEntries
         super.init(nibName: nil, bundle: nil)
         title = "互动"
         loadRemoteStatesIfNeeded()
@@ -410,6 +446,12 @@ extension VideoPlayerActionInfoViewController: UICollectionViewDataSource, UICol
             handleLike()
         case .favorite:
             handleFavorite()
+        case .upSpace:
+            if ownerMid > 0 {
+                onOpenUpSpace?(ownerMid)
+            }
+        case .videoDetail:
+            onOpenDetail?()
         }
     }
 }

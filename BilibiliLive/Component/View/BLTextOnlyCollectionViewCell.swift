@@ -51,12 +51,15 @@ class BLTextOnlyCollectionViewCell: BLMotionCollectionViewCell {
     override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
         super.didUpdateFocus(in: context, with: coordinator)
         coordinator.addCoordinatedAnimations {
+            self.selectedWhiteView.backgroundColor = BLTheme.focusSurface
             self.selectedWhiteView.isHidden = !self.isFocused
-            self.titleLabel.textColor = self.isFocused ? BLTheme.textOnLight : BLTheme.textPrimary
+            self.titleLabel.textColor = self.isFocused ? BLTheme.focusForeground : BLTheme.textPrimary
+            self.effectView.layer.borderWidth = self.isFocused ? 2.0 : 1.0
             self.effectView.layer.borderColor = self.isFocused
                 ? BLTheme.focusBorder.cgColor
                 : BLTheme.glassRim.cgColor
-            self.layer.shadowOpacity = self.isFocused ? 0.35 : 0
+            self.layer.shadowColor = self.isFocused ? BLTheme.focusGlowColor.cgColor : UIColor.black.cgColor
+            self.layer.shadowOpacity = self.isFocused ? BLTheme.focusShadowOpacity : 0
         }
     }
 }

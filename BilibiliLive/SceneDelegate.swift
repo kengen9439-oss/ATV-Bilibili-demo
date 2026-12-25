@@ -13,8 +13,12 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         let window = UIWindow(windowScene: windowScene)
         window.overrideUserInterfaceStyle = .dark
         window.backgroundColor = BLTheme.canvasBase
-        window.tintColor = BLTheme.accentPink
+        window.tintColor = BLTheme.accentColor
         self.window = window
+        NotificationCenter.default.addObserver(self,
+                                               selector: #selector(handleThemeAccentDidChange),
+                                               name: .themeAccentDidChange,
+                                               object: nil)
 
         if ApiRequest.isLogin() {
             if let expireDate = ApiRequest.getToken()?.expireDate {
@@ -30,6 +34,10 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             window.rootViewController = LoginViewController.create()
         }
         window.makeKeyAndVisible()
+    }
+
+    @objc private func handleThemeAccentDidChange() {
+        window?.tintColor = BLTheme.accentColor
     }
 
     func showLogin() {

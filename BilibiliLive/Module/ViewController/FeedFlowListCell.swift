@@ -135,23 +135,33 @@ final class FeedFlowListCell: BLMotionCollectionViewCell {
     private func updateAppearance() {
         blurBackgroundView.effect = UIBlurEffect(style: .dark)
         if isFocused {
-            blurBackgroundView.contentView.backgroundColor = UIColor(white: 1.0, alpha: 0.90)
-            blurBackgroundView.layer.borderColor = UIColor.white.cgColor
-            titleLabel.textColor = BLTheme.textOnLight
-            metaLabel.textColor = UIColor(hex: 0x33333D)
+            blurBackgroundView.contentView.backgroundColor = BLTheme.focusSurface
+            blurBackgroundView.layer.borderWidth = 2.0
+            blurBackgroundView.layer.borderColor = BLTheme.focusBorder.cgColor
+            titleLabel.textColor = BLTheme.focusForeground
+            metaLabel.textColor = BLTheme.focusSecondaryForeground
+            accentBar.backgroundColor = BLTheme.focusForeground
             accentBar.alpha = 1
+            layer.shadowColor = BLTheme.focusGlowColor.cgColor
+            layer.shadowOpacity = BLTheme.focusShadowOpacity
+            layer.shadowRadius = 20
         } else if isCurrent {
-            blurBackgroundView.contentView.backgroundColor = UIColor(white: 1.0, alpha: 0.13)
-            blurBackgroundView.layer.borderColor = BLTheme.accentPink.withAlphaComponent(0.75).cgColor
+            blurBackgroundView.contentView.backgroundColor = BLTheme.selectedTintFill
+            blurBackgroundView.layer.borderWidth = 1.5
+            blurBackgroundView.layer.borderColor = BLTheme.selectedTintBorder.cgColor
             titleLabel.textColor = .white
             metaLabel.textColor = UIColor(white: 1.0, alpha: 0.80)
+            accentBar.backgroundColor = BLTheme.accentColor
             accentBar.alpha = 1
+            layer.shadowOpacity = 0
         } else {
             blurBackgroundView.contentView.backgroundColor = UIColor(hex: 0x101014, alpha: 0.16)
+            blurBackgroundView.layer.borderWidth = 1.0
             blurBackgroundView.layer.borderColor = UIColor(white: 1.0, alpha: 0.18).cgColor
             titleLabel.textColor = UIColor(white: 1.0, alpha: 0.92)
             metaLabel.textColor = UIColor(white: 1.0, alpha: 0.68)
             accentBar.alpha = 0
+            layer.shadowOpacity = 0
         }
     }
 }

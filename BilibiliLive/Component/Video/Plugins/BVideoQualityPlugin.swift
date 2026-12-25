@@ -21,6 +21,34 @@ class BVideoQualityPlugin: NSObject, CommonPlayerPlugin {
         return Self.shortQualityBadge(for: streams[idx])
     }
 
+    private var currentIconBadgeText: String {
+        let streams = playData.videoPlayURLInfo.dash.video
+        guard let idx = currentStreamIndex, streams.indices.contains(idx) else { return "HD" }
+        return Self.iconBadgeText(for: streams[idx])
+    }
+
+    static func iconBadgeText(for stream: VideoPlayURLInfo.DashInfo.DashMediaInfo) -> String {
+        let is4K = (stream.height ?? 0) >= 2160 || (stream.width ?? 0) >= 3800
+        if is4K || stream.id == 120 {
+            return "4K"
+        }
+        switch stream.id {
+        case 126:
+            return "DV"
+        case 125:
+            return "HDR"
+        case 116, 112, 80:
+            return "1080"
+        case 64:
+            return "720"
+        default:
+            if let height = stream.height, height >= 480 {
+                return "\(height)"
+            }
+            return "HD"
+        }
+    }
+
     static func shortQualityBadge(for stream: VideoPlayURLInfo.DashInfo.DashMediaInfo) -> String {
         let is4K = (stream.height ?? 0) >= 2160 || (stream.width ?? 0) >= 3800
         switch stream.id {
@@ -166,7 +194,7 @@ class BVideoQualityPlugin: NSObject, CommonPlayerPlugin {
             _ = syncActiveStreamFromAccessLog(player: player)
         }
 
-        let qualityImage = UIImage(systemName: "video.fill")
+        let qualityImage = BLPlayerIconFactory.resolutionBadge(text: currentIconBadgeText)
 
         // 按画质 ID 分组，并在组内保持编码优先级与码率降序
         let groupedQualities = Dictionary(grouping: availableQualities, by: { $0.id })
@@ -210,7 +238,7 @@ class BVideoQualityPlugin: NSObject, CommonPlayerPlugin {
         )
 
         let qualityMenu = UIMenu(
-            title: "画质",
+            title: "清晰度",
             subtitle: currentQualityBadge,
             image: qualityImage,
             identifier: UIMenu.Identifier(rawValue: "quality"),

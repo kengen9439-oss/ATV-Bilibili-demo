@@ -28,8 +28,22 @@ enum BLTheme {
     static let canvasBase = UIColor(hex: 0x0A0A0D)
     static let canvasMid = UIColor(hex: 0x111116)
     static let canvasDeep = UIColor(hex: 0x060608)
-    static let accentPink = UIColor(hex: 0xFB7299)
+    static let brandPink = UIColor(hex: 0xFB7299)
+    static let brandBlue = UIColor(hex: 0x00AEEC)
     static let accentCyan = UIColor(hex: 0x38BDF8)
+
+    static var accentColor: UIColor {
+        switch Settings.themeAccentStyle {
+        case .pink:
+            return brandPink
+        case .blue:
+            return brandBlue
+        case .white:
+            return .white
+        }
+    }
+
+    static var accentPink: UIColor { accentColor }
     static let textPrimary = UIColor(hex: 0xF5F5F7)
     static let textSecondary = UIColor(white: 1.0, alpha: 0.66)
     static let textMuted = UIColor(white: 1.0, alpha: 0.45)
@@ -38,16 +52,68 @@ enum BLTheme {
     static let glassSurfaceHover = UIColor(white: 1.0, alpha: 0.12)
     static let sidebarPanelFill = UIColor(hex: 0x121216, alpha: 0.72)
     static let hairlineBorder = UIColor(white: 1.0, alpha: 0.10)
-    static let focusSurface = UIColor(white: 1.0, alpha: 0.96)
-    static let selectedTintFill = UIColor(white: 1.0, alpha: 0.13)
-    static let selectedTintBorder = UIColor(white: 1.0, alpha: 0.18)
+    static var focusSurface: UIColor {
+        switch Settings.themeAccentStyle {
+        case .pink:
+            return brandPink.withAlphaComponent(0.92)
+        case .blue:
+            return brandBlue.withAlphaComponent(0.92)
+        case .white:
+            return UIColor(white: 1.0, alpha: 0.95)
+        }
+    }
+
+    static var focusForeground: UIColor {
+        switch Settings.themeAccentStyle {
+        case .pink, .blue:
+            return .white
+        case .white:
+            return textOnLight
+        }
+    }
+
+    static var focusSecondaryForeground: UIColor {
+        switch Settings.themeAccentStyle {
+        case .pink, .blue:
+            return UIColor(white: 1.0, alpha: 0.88)
+        case .white:
+            return UIColor(hex: 0x33333D)
+        }
+    }
+
+    static var badgeTextColor: UIColor {
+        Settings.themeAccentStyle == .white ? textOnLight : .white
+    }
+
+    static var selectedTintFill: UIColor {
+        Settings.themeAccentStyle == .white
+            ? UIColor(white: 1.0, alpha: 0.14)
+            : accentColor.withAlphaComponent(0.18)
+    }
+
+    static var selectedTintBorder: UIColor {
+        Settings.themeAccentStyle == .white
+            ? UIColor(white: 1.0, alpha: 0.30)
+            : accentColor.withAlphaComponent(0.65)
+    }
+
     static let cardPlaceholder = UIColor(hex: 0x18181E)
-    static let glassTintSubtle = UIColor(hex: 0x16161C, alpha: 0.18)
+    static let glassTintSubtle = UIColor(hex: 0x16161C, alpha: 0.20)
     static let glassTintElevated = UIColor(white: 1.0, alpha: 0.12)
-    static let glassTintHUD = UIColor(hex: 0x101015, alpha: 0.24)
+    static let glassTintHUD = UIColor(hex: 0x101015, alpha: 0.28)
     static let glassRim = UIColor(white: 1.0, alpha: 0.15)
     static let glassRimStrong = UIColor(white: 1.0, alpha: 0.28)
-    static let focusBorder = UIColor(white: 1.0, alpha: 0.94)
+    static var focusBorder: UIColor {
+        accentColor.withAlphaComponent(0.96)
+    }
+
+    static var focusGlowColor: UIColor {
+        accentColor
+    }
+
+    static var focusShadowOpacity: Float {
+        Settings.themeAccentStyle == .white ? 0.38 : 0.62
+    }
 
     static func makeGlassView(cornerRadius: CGFloat,
                               tint: UIColor = glassTintSubtle,
@@ -145,13 +211,17 @@ final class BLAmbientBackdropView: UIView {
         setup()
     }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
     private func setup() {
         isUserInteractionEnabled = false
         backgroundColor = BLTheme.canvasBase
 
         baseGradient.colors = [
-            UIColor(hex: 0x1B1B21).cgColor,
-            UIColor(hex: 0x101014).cgColor,
+            UIColor(hex: 0x1B1B22).cgColor,
+            UIColor(hex: 0x101015).cgColor,
             UIColor(hex: 0x07070A).cgColor,
         ]
         baseGradient.locations = [0.0, 0.52, 1.0]
@@ -169,13 +239,27 @@ final class BLAmbientBackdropView: UIView {
         layer.addSublayer(topGlow)
 
         bottomGlow.type = .radial
-        bottomGlow.colors = [
-            UIColor(hex: 0xFB7299, alpha: 0.045).cgColor,
-            UIColor(hex: 0xFB7299, alpha: 0.0).cgColor,
-        ]
         bottomGlow.startPoint = CGPoint(x: 0.88, y: 0.90)
-        bottomGlow.endPoint = CGPoint(x: 0.42, y: 0.35)
+        bottomGlow.endPoint = CGPoint(x: 0.35, y: 0.28)
+        applyAccentGlow()
         layer.addSublayer(bottomGlow)
+
+        NotificationCenter.default.addObserver(self,
+                                               selector: #selector(handleThemeAccentChanged),
+                                               name: .themeAccentDidChange,
+                                               object: nil)
+    }
+
+    @objc private func handleThemeAccentChanged() {
+        applyAccentGlow()
+    }
+
+    private func applyAccentGlow() {
+        let alpha: CGFloat = Settings.themeAccentStyle == .white ? 0.055 : 0.105
+        bottomGlow.colors = [
+            BLTheme.accentColor.withAlphaComponent(alpha).cgColor,
+            BLTheme.accentColor.withAlphaComponent(0.0).cgColor,
+        ]
     }
 
     override func layoutSubviews() {
@@ -210,5 +294,102 @@ final class BLAmbientBackdropView: UIView {
         animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
         topGlow.colors = newColors
         topGlow.add(animation, forKey: "ambientTint")
+    }
+}
+
+enum BLPlayerIconFactory {
+    static func danmakuIcon(enabled: Bool) -> UIImage {
+        let size = CGSize(width: 42, height: 34)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2.0
+        format.opaque = false
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
+        let image = renderer.image { ctx in
+            let cg = ctx.cgContext
+            let rect = CGRect(x: 3, y: 3, width: size.width - 6, height: size.height - 6)
+            let pillPath = UIBezierPath(roundedRect: rect, cornerRadius: 8)
+            let text = "弹" as NSString
+            let font = UIFont.systemFont(ofSize: 18, weight: .heavy)
+            let textAttrs: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: UIColor.black,
+            ]
+            let textSize = text.size(withAttributes: textAttrs)
+            let textOrigin = CGPoint(x: (size.width - textSize.width) / 2,
+                                     y: (size.height - textSize.height) / 2)
+
+            if enabled {
+                UIColor.black.setFill()
+                pillPath.fill()
+                cg.saveGState()
+                cg.setBlendMode(.clear)
+                text.draw(at: textOrigin, withAttributes: textAttrs)
+                cg.restoreGState()
+            } else {
+                UIColor.black.setStroke()
+                pillPath.lineWidth = 2.4
+                pillPath.stroke()
+                text.draw(at: textOrigin, withAttributes: textAttrs)
+
+                // Clear halo behind diagonal slash so the off-state is unmistakable from across the room
+                let slashStart = CGPoint(x: 5, y: 3)
+                let slashEnd = CGPoint(x: size.width - 5, y: size.height - 3)
+                cg.saveGState()
+                cg.setBlendMode(.clear)
+                let halo = UIBezierPath()
+                halo.move(to: slashStart)
+                halo.addLine(to: slashEnd)
+                halo.lineWidth = 5.4
+                halo.lineCapStyle = .round
+                UIColor.black.setStroke()
+                halo.stroke()
+                cg.restoreGState()
+
+                let slash = UIBezierPath()
+                slash.move(to: slashStart)
+                slash.addLine(to: slashEnd)
+                slash.lineWidth = 2.8
+                slash.lineCapStyle = .round
+                UIColor.black.setStroke()
+                slash.stroke()
+            }
+        }
+        return image.withRenderingMode(.alwaysTemplate)
+    }
+
+    static func resolutionBadge(text: String) -> UIImage {
+        let label = text.isEmpty ? "HD" : text
+        let size = CGSize(width: 46, height: 32)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2.0
+        format.opaque = false
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
+        let image = renderer.image { _ in
+            let rect = CGRect(x: 2.5, y: 2.5, width: size.width - 5, height: size.height - 5)
+            let border = UIBezierPath(roundedRect: rect, cornerRadius: 7)
+            border.lineWidth = 2.5
+            UIColor.black.setStroke()
+            border.stroke()
+
+            let fontSize: CGFloat
+            switch label.count {
+            case 0...2:
+                fontSize = 15.5
+            case 3:
+                fontSize = 13.0
+            default:
+                fontSize = 11.5
+            }
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: fontSize, weight: .heavy),
+                .foregroundColor: UIColor.black,
+            ]
+            let nsLabel = label as NSString
+            let textSize = nsLabel.size(withAttributes: attrs)
+            let origin = CGPoint(x: (size.width - textSize.width) / 2,
+                                 y: (size.height - textSize.height) / 2)
+            nsLabel.draw(at: origin, withAttributes: attrs)
+        }
+        return image.withRenderingMode(.alwaysTemplate)
     }
 }

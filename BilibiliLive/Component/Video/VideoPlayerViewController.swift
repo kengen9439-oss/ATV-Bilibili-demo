@@ -221,6 +221,9 @@ class VideoPlayerViewController: CommonPlayerViewController {
         viewModel.onShowDetail = { [weak self] info in
             self?.showDetail(for: info)
         }
+        viewModel.onOpenUpSpace = { [weak self] mid in
+            self?.showUpSpace(mid: mid)
+        }
         viewModel.loadResult.receive(on: DispatchQueue.main).sink { [weak self] result in
             switch result {
             case let .failure(err):
@@ -360,6 +363,13 @@ class VideoPlayerViewController: CommonPlayerViewController {
             detailVC = VideoDetailViewController.create(aid: info.aid, cid: info.cid, epid: info.epid)
         }
         detailVC.present(from: self, direatlyEnterVideo: false)
+    }
+
+    private func showUpSpace(mid: Int) {
+        guard playMode != .preview, mid > 0 else { return }
+        let upSpaceVC = UpSpaceViewController()
+        upSpaceVC.mid = mid
+        present(upSpaceVC, animated: true)
     }
 
     private var canNavigateFeedWithRemote: Bool {

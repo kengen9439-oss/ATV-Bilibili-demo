@@ -21,12 +21,26 @@ class SegmentViewController: UIViewController, BLTabBarContentVCProtocol {
     let contentView = UIView()
     weak var currentViewController: UIViewController?
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
+        NotificationCenter.default.addObserver(self,
+                                               selector: #selector(handleThemeAccentDidChange),
+                                               name: .themeAccentDidChange,
+                                               object: nil)
         if categories.isEmpty {
         } else {
             initSegmentedControl()
         }
+    }
+
+    @objc private func handleThemeAccentDidChange() {
+        guard segmentedControl != nil else { return }
+        segmentedControl.selectedSegmentTintColor = BLTheme.accentColor
+        segmentedControl.setTitleTextAttributes([.foregroundColor: BLTheme.badgeTextColor], for: .selected)
     }
 
     func initSegmentedControl() {
@@ -37,9 +51,9 @@ class SegmentViewController: UIViewController, BLTabBarContentVCProtocol {
         let items = categories.map { $0.title }
         segmentedControl = UISegmentedControl(items: items)
         segmentedControl.selectedSegmentIndex = 0
-        segmentedControl.selectedSegmentTintColor = BLTheme.accentPink
+        segmentedControl.selectedSegmentTintColor = BLTheme.accentColor
         segmentedControl.setTitleTextAttributes([.foregroundColor: BLTheme.textSecondary], for: .normal)
-        segmentedControl.setTitleTextAttributes([.foregroundColor: UIColor.white], for: .selected)
+        segmentedControl.setTitleTextAttributes([.foregroundColor: BLTheme.badgeTextColor], for: .selected)
         segmentedControl.addTarget(self, action: #selector(segmentChanged(_:)), for: .valueChanged)
 
         view.addSubview(segmentedControl)

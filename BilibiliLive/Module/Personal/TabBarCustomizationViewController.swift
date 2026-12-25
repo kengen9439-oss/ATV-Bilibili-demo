@@ -454,15 +454,15 @@ class TabBarTileCell: BLMotionCollectionViewCell {
     private func updateAppearance() {
         if isFocused {
             blurView.contentView.backgroundColor = BLTheme.focusSurface
-            blurView.layer.borderWidth = isBeingEdited ? 3.0 : 1.5
-            blurView.layer.borderColor = isBeingEdited ? BLTheme.accentPink.cgColor : BLTheme.focusBorder.cgColor
-            titleLabel.textColor = BLTheme.textOnLight
-            layer.shadowColor = UIColor.black.cgColor
-            layer.shadowOpacity = 0.35
+            blurView.layer.borderWidth = isBeingEdited ? 3.0 : 2.0
+            blurView.layer.borderColor = BLTheme.focusBorder.cgColor
+            titleLabel.textColor = BLTheme.focusForeground
+            layer.shadowColor = BLTheme.focusGlowColor.cgColor
+            layer.shadowOpacity = BLTheme.focusShadowOpacity
         } else {
-            blurView.contentView.backgroundColor = isBeingEdited ? BLTheme.accentPink.withAlphaComponent(0.22) : BLTheme.glassTintSubtle
+            blurView.contentView.backgroundColor = isBeingEdited ? BLTheme.selectedTintFill : BLTheme.glassTintSubtle
             blurView.layer.borderWidth = isBeingEdited ? 3.0 : 1.0
-            blurView.layer.borderColor = isBeingEdited ? BLTheme.accentPink.cgColor : BLTheme.glassRim.cgColor
+            blurView.layer.borderColor = isBeingEdited ? BLTheme.accentColor.cgColor : BLTheme.glassRim.cgColor
             titleLabel.textColor = BLTheme.textPrimary
             layer.shadowOpacity = 0
         }

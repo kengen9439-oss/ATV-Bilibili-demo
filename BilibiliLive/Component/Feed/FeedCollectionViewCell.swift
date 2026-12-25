@@ -114,7 +114,7 @@ class FeedCollectionViewCell: BLMotionCollectionViewCell {
             if pic.scheme == nil {
                 pic = URL(string: "http:\(pic.absoluteString)")!
             }
-            imageView.kf.setImage(with: pic, options: [.processor(DownsamplingImageProcessor(size: CGSize(width: 360, height: 202)))])
+            imageView.kf.setImage(with: pic, options: [.processor(DownsamplingImageProcessor(size: CGSize(width: 640, height: 360)))])
         }
         if let avatar = data.avatar(size: 240) {
             avatarView.isHidden = false
@@ -128,10 +128,13 @@ class FeedCollectionViewCell: BLMotionCollectionViewCell {
     override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
         super.didUpdateFocus(in: context, with: coordinator)
         coordinator.addCoordinatedAnimations {
-            self.imageView.layer.borderWidth = self.isFocused ? 2.5 : 1.0
+            self.imageView.layer.borderWidth = self.isFocused ? 3.5 : 1.0
             self.imageView.layer.borderColor = self.isFocused
-                ? UIColor(white: 1.0, alpha: 0.92).cgColor
+                ? BLTheme.focusBorder.cgColor
                 : UIColor(white: 1.0, alpha: 0.08).cgColor
+            self.layer.shadowColor = self.isFocused ? BLTheme.focusGlowColor.cgColor : UIColor.black.cgColor
+            self.layer.shadowOpacity = self.isFocused ? BLTheme.focusShadowOpacity : 0
+            self.layer.shadowRadius = self.isFocused ? 22.0 : 0
             self.titleLabel.textColor = self.isFocused ? .white : BLTheme.textPrimary
         }
         if isFocused {

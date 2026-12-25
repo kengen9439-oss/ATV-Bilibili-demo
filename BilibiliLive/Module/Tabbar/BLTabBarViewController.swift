@@ -24,6 +24,7 @@ class BLTabBarViewController: UITabBarController, UITabBarControllerDelegate {
         configureTabBarAppearance()
         Settings.bootstrapTabBarPlacementModelIfNeeded()
         NotificationCenter.default.addObserver(self, selector: #selector(handleTabBarPagesDidChange), name: .tabBarPagesDidChange, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(handleThemeAccentDidChange), name: .themeAccentDidChange, object: nil)
         reloadTabs(animated: false)
     }
 
@@ -39,7 +40,7 @@ class BLTabBarViewController: UITabBarController, UITabBarControllerDelegate {
             .font: UIFont.systemFont(ofSize: 30, weight: .medium),
         ]
         let selectedAttrs: [NSAttributedString.Key: Any] = [
-            .foregroundColor: UIColor.white,
+            .foregroundColor: BLTheme.accentColor,
             .font: UIFont.systemFont(ofSize: 30, weight: .bold),
         ]
         let focusedAttrs: [NSAttributedString.Key: Any] = [
@@ -56,13 +57,13 @@ class BLTabBarViewController: UITabBarController, UITabBarControllerDelegate {
             item.normal.titleTextAttributes = normalAttrs
             item.normal.iconColor = UIColor(white: 1.0, alpha: 0.62)
             item.selected.titleTextAttributes = selectedAttrs
-            item.selected.iconColor = .white
+            item.selected.iconColor = BLTheme.accentColor
             item.focused.titleTextAttributes = focusedAttrs
             item.focused.iconColor = BLTheme.textOnLight
         }
 
         tabBar.standardAppearance = appearance
-        tabBar.tintColor = BLTheme.accentPink
+        tabBar.tintColor = BLTheme.accentColor
     }
 
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
@@ -78,6 +79,10 @@ class BLTabBarViewController: UITabBarController, UITabBarControllerDelegate {
 
     @objc private func handleTabBarPagesDidChange() {
         reloadTabs(animated: false)
+    }
+
+    @objc private func handleThemeAccentDidChange() {
+        configureTabBarAppearance()
     }
 
     func tabBarController(_ tabBarController: UITabBarController, didSelect viewController: UIViewController) {

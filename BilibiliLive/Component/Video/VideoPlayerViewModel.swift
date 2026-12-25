@@ -38,6 +38,7 @@ class VideoPlayerViewModel {
     var onExit: (() -> Void)?
     var onPlayInfoChanged: ((PlayInfo) -> Void)?
     var onShowDetail: ((PlayInfo) -> Void)?
+    var onOpenUpSpace: ((Int) -> Void)?
     var sequenceProvider: VideoSequenceProvider?
 
     private var playInfo: PlayInfo
@@ -359,7 +360,10 @@ class VideoPlayerViewModel {
             danmu?.danMuView.playingSpeed = speed.value
         }.store(in: &cancellable)
 
-        let playlist = VideoPlayListPlugin(sequenceProvider: sequenceProvider)
+        let playlist = VideoPlayListPlugin(sequenceProvider: sequenceProvider,
+                                           fallbackPlayInfo: playInfo,
+                                           ownerMid: data.detail?.View.owner.mid,
+                                           ownerName: data.detail?.View.owner.name)
         playlist.onPlayEnd = { [weak self] in
             guard self?.playMode == .regular else { return }
             self?.onExit?()
@@ -372,6 +376,9 @@ class VideoPlayerViewModel {
         playlist.onShowCurrentDetail = { [weak self] info in
             self?.onShowDetail?(info)
         }
+        playlist.onOpenUpSpace = { [weak self] mid in
+            self?.onOpenUpSpace?(mid)
+        }
 
         // SpeedChangerPlugin creates the shared settings menu that later plugins extend.
         var plugins: [CommonPlayerPlugin] = [playSpeed, playplugin, danmu, upnp, debug, playlist]
@@ -382,6 +389,12 @@ class VideoPlayerViewModel {
                                                      sequenceProvider: sequenceProvider)
             infoTabs.onSelectDiscovery = { [weak self] info in
                 self?.playTemporaryOverride(info)
+            }
+            infoTabs.onOpenUpSpace = { [weak self] mid in
+                self?.onOpenUpSpace?(mid)
+            }
+            infoTabs.onOpenDetail = { [weak self] in
+                self?.onShowDetail?(playInfo)
             }
             plugins.append(infoTabs)
         }

@@ -19,8 +19,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         Logger.setup()
         ImageCache.default.diskStorage.config.sizeLimit = 500 * 1024 * 1024
-        ImageCache.default.memoryStorage.config.totalCostLimit = 200 * 1024 * 1024
-        ImageCache.default.memoryStorage.config.countLimit = 600
+        ImageCache.default.memoryStorage.config.totalCostLimit = 300 * 1024 * 1024
+        ImageCache.default.memoryStorage.config.countLimit = 400
         AVInfoPanelCollectionViewThumbnailCellHook.start()
         AccountManager.shared.bootstrap()
         BiliBiliUpnpDMR.shared.start()

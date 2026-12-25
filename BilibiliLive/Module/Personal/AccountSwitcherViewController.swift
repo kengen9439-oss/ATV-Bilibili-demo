@@ -239,8 +239,8 @@ private final class AccountSwitcherCell: UICollectionViewCell {
         badgeLabel.translatesAutoresizingMaskIntoConstraints = false
         badgeLabel.text = "当前使用"
         badgeLabel.font = UIFont.systemFont(ofSize: 22, weight: .semibold)
-        badgeLabel.textColor = .white
-        badgeLabel.backgroundColor = BLTheme.accentPink
+        badgeLabel.textColor = BLTheme.badgeTextColor
+        badgeLabel.backgroundColor = BLTheme.accentColor
         badgeLabel.layer.cornerRadius = 16
         badgeLabel.clipsToBounds = true
         badgeLabel.textAlignment = .center
@@ -276,8 +276,8 @@ private final class AccountSwitcherCell: UICollectionViewCell {
         super.didUpdateFocus(in: context, with: coordinator)
         let isFocused = (context.nextFocusedView == self)
         coordinator.addCoordinatedAnimations {
-            self.background.contentView.backgroundColor = isFocused ? BLTheme.glassTintElevated : BLTheme.glassTintSubtle
-            self.background.layer.borderWidth = isFocused ? 3 : 1
+            self.background.contentView.backgroundColor = isFocused ? BLTheme.selectedTintFill : BLTheme.glassTintSubtle
+            self.background.layer.borderWidth = isFocused ? 3.5 : 1
             self.background.layer.borderColor = isFocused ? BLTheme.focusBorder.cgColor : BLTheme.glassRim.cgColor
             self.background.transform = isFocused ? CGAffineTransform(scaleX: 1.06, y: 1.06) : .identity
         }
@@ -361,8 +361,8 @@ private final class AccountSwitcherAddCell: UICollectionViewCell {
         super.didUpdateFocus(in: context, with: coordinator)
         let isFocused = (context.nextFocusedView == self)
         coordinator.addCoordinatedAnimations {
-            self.background.contentView.backgroundColor = isFocused ? BLTheme.glassTintElevated : BLTheme.glassTintSubtle
-            self.background.layer.borderWidth = isFocused ? 3 : 1
+            self.background.contentView.backgroundColor = isFocused ? BLTheme.selectedTintFill : BLTheme.glassTintSubtle
+            self.background.layer.borderWidth = isFocused ? 3.5 : 1
             self.background.layer.borderColor = isFocused ? BLTheme.focusBorder.cgColor : BLTheme.glassRim.cgColor
             self.background.transform = isFocused ? CGAffineTransform(scaleX: 1.06, y: 1.06) : .identity
         }

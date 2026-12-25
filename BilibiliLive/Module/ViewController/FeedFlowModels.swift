@@ -14,6 +14,7 @@ struct FeedFlowItem: Hashable {
     let subType: Int?
     let title: String
     let ownerName: String
+    let ownerMid: Int?
     let coverURL: URL?
     let avatarURL: URL?
     let durationText: String
@@ -28,6 +29,7 @@ struct FeedFlowItem: Hashable {
          subType: Int? = nil,
          title: String,
          ownerName: String,
+         ownerMid: Int? = nil,
          coverURL: URL?,
          avatarURL: URL? = nil,
          durationText: String = "",
@@ -43,6 +45,7 @@ struct FeedFlowItem: Hashable {
         self.subType = subType
         self.title = title
         self.ownerName = ownerName
+        self.ownerMid = ownerMid
         self.coverURL = coverURL
         self.avatarURL = avatarURL
         self.durationText = durationText

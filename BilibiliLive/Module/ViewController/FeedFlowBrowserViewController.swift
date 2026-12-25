@@ -737,7 +737,12 @@ extension FeedFlowBrowserViewController: UICollectionViewDataSource {
         cell.configure(with: item, isCurrent: indexPath.item == focusedIndex)
         cell.onLongPress = { [weak self] in
             guard let self else { return }
-            VideoQuickActionMenu.shared.present(aid: item.aid, title: item.title, from: self)
+            VideoQuickActionMenu.shared.present(aid: item.aid,
+                                                title: item.title,
+                                                cid: item.cid,
+                                                ownerMid: item.ownerMid,
+                                                ownerName: item.ownerName,
+                                                from: self)
         }
         return cell
     }

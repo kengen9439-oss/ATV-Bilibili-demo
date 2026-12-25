@@ -92,7 +92,7 @@ class LineCandidatesPlugin: NSObject, CommonPlayerPlugin {
             }
         }
 
-        let menu = UIMenu(title: "画面线路", image: UIImage(systemName: "video.fill"), options: [.singleSelection], children: actions)
+        let menu = UIMenu(title: "画面线路", image: UIImage(systemName: "play.tv"), options: [.singleSelection], children: actions)
         return [menu]
     }
 

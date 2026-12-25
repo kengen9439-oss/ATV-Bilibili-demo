@@ -19,6 +19,27 @@ enum FeedDisplayStyle: Codable, CaseIterable {
     }
 }
 
+enum ThemeAccentStyle: String, Codable, CaseIterable {
+    case pink
+    case blue
+    case white
+
+    var title: String {
+        switch self {
+        case .pink:
+            return "B站粉"
+        case .blue:
+            return "B站蓝"
+        case .white:
+            return "纯净白"
+        }
+    }
+}
+
+extension Notification.Name {
+    static let themeAccentDidChange = Notification.Name("BLThemeAccentDidChange")
+}
+
 class Defaults {
     static let shared = Defaults()
     private init() {}
@@ -29,6 +50,9 @@ class Defaults {
 enum Settings {
     @UserDefaultCodable("Settings.displayStyle", defaultValue: .normal)
     static var displayStyle: FeedDisplayStyle
+
+    @UserDefaultCodable("Settings.themeAccentStyle", defaultValue: .pink)
+    static var themeAccentStyle: ThemeAccentStyle
 
     @UserDefault("Settings.direatlyEnterVideo", defaultValue: false)
     static var direatlyEnterVideo: Bool
