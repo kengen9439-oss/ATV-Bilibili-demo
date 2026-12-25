@@ -462,3 +462,103 @@ extension MediaQualityEnum {
         }
     }
 }
+
+final class LocalWatchProgressStore {
+    static let shared = LocalWatchProgressStore()
+
+    struct Entry: Codable {
+        var seconds: Int
+        var duration: Int
+        var updatedAt: TimeInterval
+        var completed: Bool
+    }
+
+    private let storageKey = "LocalWatchProgress.v1"
+    private let maxEntries = 300
+    private let freshWindowSeconds: TimeInterval = 900
+    private let lock = NSLock()
+    private let persistQueue = DispatchQueue(label: "com.bilibililive.watchprogress.persist", qos: .utility)
+    private var entries: [String: Entry]
+
+    private init() {
+        if let data = UserDefaults.standard.data(forKey: storageKey),
+           let decoded = try? JSONDecoder().decode([String: Entry].self, from: data)
+        {
+            entries = decoded
+        } else {
+            entries = [:]
+        }
+    }
+
+    func record(cid: Int, seconds: Int, duration: Int) {
+        guard cid > 0 else { return }
+        let now = Date().timeIntervalSince1970
+        let entry: Entry
+        if duration > 10 && duration - seconds <= 5 {
+            entry = Entry(seconds: 0, duration: duration, updatedAt: now, completed: true)
+        } else if seconds >= 3 {
+            entry = Entry(seconds: seconds, duration: duration, updatedAt: now, completed: false)
+        } else {
+            return
+        }
+        save(entry: entry, forCid: cid)
+    }
+
+    func markCompleted(cid: Int, duration: Int) {
+        guard cid > 0 else { return }
+        let entry = Entry(seconds: 0, duration: duration, updatedAt: Date().timeIntervalSince1970, completed: true)
+        save(entry: entry, forCid: cid)
+    }
+
+    func entry(forCid cid: Int) -> Entry? {
+        guard cid > 0 else { return nil }
+        let key = String(cid)
+        lock.lock()
+        defer { lock.unlock() }
+        return entries[key]
+    }
+
+    func resolvedResumeSeconds(cid: Int, serverCid: Int, serverSeconds: Int, duration: Int) -> Int? {
+        guard Settings.continuePlay, cid > 0 else { return nil }
+        let now = Date().timeIntervalSince1970
+        let local = entry(forCid: cid)
+
+        if let local, now - local.updatedAt <= freshWindowSeconds {
+            if local.completed {
+                return nil
+            }
+            if local.seconds > 2, duration <= 0 || duration - local.seconds > 5 {
+                return local.seconds
+            }
+        }
+
+        if serverCid == cid, serverSeconds > 2, duration <= 0 || duration - serverSeconds > 5 {
+            return serverSeconds
+        }
+
+        if let local, !local.completed, local.seconds > 2, duration <= 0 || duration - local.seconds > 5 {
+            return local.seconds
+        }
+
+        return nil
+    }
+
+    private func save(entry: Entry, forCid cid: Int) {
+        let key = String(cid)
+        let snapshot: [String: Entry]
+        lock.lock()
+        entries[key] = entry
+        if entries.count > maxEntries {
+            let sortedKeys = entries.sorted { $0.value.updatedAt > $1.value.updatedAt }.prefix(maxEntries).map(\.key)
+            let keep = Set(sortedKeys)
+            entries = entries.filter { keep.contains($0.key) }
+        }
+        snapshot = entries
+        lock.unlock()
+
+        persistQueue.async { [storageKey] in
+            guard let data = try? JSONEncoder().encode(snapshot) else { return }
+            UserDefaults.standard.set(data, forKey: storageKey)
+        }
+    }
+}

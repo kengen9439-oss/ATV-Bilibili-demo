@@ -185,6 +185,11 @@ class VideoDetailViewController: UIViewController {
         Task { await fetchData(loadPlayerInfo: !startsPlaybackImmediately) }
     }
 
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        syncLocalWatchProgress()
+    }
+
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         if isBeingDismissed || isMovingFromParent {
@@ -375,10 +380,10 @@ class VideoDetailViewController: UIViewController {
                 if cid == 0 {
                     cid = playInfo.last_play_cid > 0 ? playInfo.last_play_cid : data.View.cid
                 }
-                if playInfo.last_play_cid == cid, let page = data.View.pages?.first(where: { $0.cid == cid }) {
+                if playInfo.last_play_cid == cid, playInfo.playTimeInSecond > 0 {
                     playTimeInSecond = playInfo.playTimeInSecond
                     lastPlayCid = playInfo.last_play_cid
-                    lastPlayTitle = page.part
+                    lastPlayTitle = data.View.pages?.first(where: { $0.cid == cid })?.part
                 }
             } else if !isBangumi, cid == 0 {
                 cid = data.View.cid
@@ -470,14 +475,8 @@ class VideoDetailViewController: UIViewController {
         upButton.title = data.ownerName
         followButton.isOn = data.Card.following
 
-        // 更新播放按钮标题
-        if Settings.continuePlay {
-            if let lastPlayCid, lastPlayCid == cid {
-                playButton.title = "继续播放"
-            } else {
-                playButton.title = "播放"
-            }
-        }
+        // 更新播放按钮标题（结合本地最新进度与服务端进度）
+        syncLocalWatchProgress()
 
         avatarImageView.kf.setImage(with: data.avatar(size: 240), options: [.processor(DownsamplingImageProcessor(size: CGSize(width: 80, height: 80))), .processor(RoundCornerImageProcessor(radius: .widthFraction(0.5))), .cacheSerializer(FormatIndicatedCacheSerializer.png)])
 
@@ -532,6 +531,7 @@ class VideoDetailViewController: UIViewController {
         }
 
         recommandCollectionView.reloadData()
+        syncLocalWatchProgress()
 
         if !startsPlaybackImmediately, aid > 0, cid > 0 {
             prewarmTask?.cancel()
@@ -558,9 +558,37 @@ class VideoDetailViewController: UIViewController {
         }
     }
 
+    private func syncLocalWatchProgress() {
+        guard isViewLoaded, cid > 0 else { return }
+        guard Settings.continuePlay else {
+            playButton?.title = "播放"
+            return
+        }
+        let duration = data?.View.duration ?? 0
+        if let resumeSec = LocalWatchProgressStore.shared.resolvedResumeSeconds(cid: cid,
+                                                                                serverCid: lastPlayCid ?? 0,
+                                                                                serverSeconds: playTimeInSecond ?? 0,
+                                                                                duration: duration)
+        {
+            lastPlayCid = cid
+            playTimeInSecond = resumeSec
+            playButton?.title = "继续播放"
+        } else if LocalWatchProgressStore.shared.entry(forCid: cid)?.completed == true {
+            lastPlayCid = nil
+            playTimeInSecond = nil
+            playButton?.title = "播放"
+        } else {
+            playButton?.title = "播放"
+        }
+    }
+
     @IBAction func actionPlay(_ sender: Any) {
+        let resumeSec = LocalWatchProgressStore.shared.resolvedResumeSeconds(cid: cid,
+                                                                             serverCid: lastPlayCid ?? 0,
+                                                                             serverSeconds: playTimeInSecond ?? 0,
+                                                                             duration: data?.View.duration ?? 0)
         let playInfo = PlayInfo(aid: aid, cid: cid, epid: epid, seasonId: seasonId, subType: subType,
-                                lastPlayCid: lastPlayCid, playTimeInSecond: playTimeInSecond, title: data?.title)
+                                lastPlayCid: resumeSec != nil ? cid : nil, playTimeInSecond: resumeSec, title: data?.title)
         let player = VideoPlayerViewController(playInfo: playInfo,
                                                initialPlayerInfo: initialPlayerInfo.take(),
                                                playContextCache: detailPlayContextCache,
@@ -669,9 +697,13 @@ extension VideoDetailViewController: UICollectionViewDelegate {
             pageCollectionView.scrollToItem(at: IndexPath(item: range.startIndex, section: 0), at: .left, animated: true)
         case pageCollectionView:
             let page = pages[indexPath.item]
+            let resumeSec = LocalWatchProgressStore.shared.resolvedResumeSeconds(cid: page.cid,
+                                                                                 serverCid: lastPlayCid ?? 0,
+                                                                                 serverSeconds: playTimeInSecond ?? 0,
+                                                                                 duration: 0)
             let playInfo = PlayInfo(aid: isBangumi ? page.page : aid, cid: page.cid, epid: page.epid,
-                                    seasonId: seasonId, subType: subType, lastPlayCid: lastPlayCid,
-                                    playTimeInSecond: playTimeInSecond, title: page.part)
+                                    seasonId: seasonId, subType: subType, lastPlayCid: resumeSec != nil ? page.cid : nil,
+                                    playTimeInSecond: resumeSec, title: page.part)
             let player = VideoPlayerViewController(playInfo: playInfo,
                                                initialPlayerInfo: initialPlayerInfo.take(),
                                                playContextCache: detailPlayContextCache,

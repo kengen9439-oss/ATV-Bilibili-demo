@@ -40,6 +40,8 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
     private var networkLogTimer: Timer?
     private var lastStalls = 0
     private var lastDroppedFrames = 0
+    private var lastPersistedSecond = -1
+    private var lastReportedSecond = -1
     private var cdnProbeReport = ""
     private var isProbingCDN = false
     /// 当前会话实际传输模式（创建播放资源时快照；设置只影响新建会话）。
@@ -402,13 +404,51 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         playerDelegate?.prewarmIFrameIndexInBackground()
     }
 
+    func playerDidPause(player: AVPlayer) {
+        persistCurrentProgress(player: player, reportToServer: true, minReportDelta: 15)
+    }
+
+    func playerDidEnd(player _: AVPlayer) {
+        guard reportWatchHistory, playData.cid > 0 else { return }
+        LocalWatchProgressStore.shared.markCompleted(cid: playData.cid,
+                                                     duration: playData.videoPlayURLInfo.dash.duration)
+        lastPersistedSecond = -1
+        lastReportedSecond = -1
+    }
+
     func playerDidCleanUp(player: AVPlayer) {
+        persistCurrentProgress(player: player, reportToServer: true, minReportDelta: 1)
         startupWatchdogTask?.cancel()
         startupWatchdogTask = nil
         fallbackToastHideWorkItem?.cancel()
         stopNetworkLogging()
         player.pause()
         player.replaceCurrentItem(with: nil)
+    }
+
+    private func persistCurrentProgress(player: AVPlayer?,
+                                        reportToServer: Bool,
+                                        minPersistDelta: Int = 1,
+                                        minReportDelta: Int = 1)
+    {
+        guard reportWatchHistory, let player, playData.cid > 0 else { return }
+        let sec = player.currentTime().seconds
+        guard sec.isFinite, sec >= 3 else { return }
+        let intSec = Int(sec.rounded(.down))
+        let duration = playData.videoPlayURLInfo.dash.duration
+        if lastPersistedSecond < 0 || abs(intSec - lastPersistedSecond) >= minPersistDelta {
+            lastPersistedSecond = intSec
+            LocalWatchProgressStore.shared.record(cid: playData.cid, seconds: intSec, duration: duration)
+        }
+        if reportToServer, lastReportedSecond < 0 || abs(intSec - lastReportedSecond) >= minReportDelta {
+            lastReportedSecond = intSec
+            WebRequest.reportWatchHistory(aid: playData.aid,
+                                          cid: playData.cid,
+                                          currentTime: intSec,
+                                          epid: playData.epid,
+                                          seasonId: playData.seasonId,
+                                          subType: playData.subType)
+        }
     }
 
     func addMenuItems(current: inout [UIMenuElement]) -> [UIMenuElement] {
@@ -486,6 +526,7 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         Logger.info("playback host \(host) observed \(observed)Mbps indicated \(indicated)Mbps effective \(effective)Mbps stalls \(stalls)(+\(stallDelta)) dropped \(dropped)(+\(dropped - lastDroppedFrames)) serverChanges \(event.numberOfServerAddressChanges) tcs \(tcs.rawValue) wait \(waiting) keepUp \(keepUp) buffered \(String(format: "%.1f", buffered))s")
         lastStalls = stalls
         lastDroppedFrames = dropped
+        persistCurrentProgress(player: player, reportToServer: false, minPersistDelta: 10)
 
         checkStallHealth(stallDelta: stallDelta, buffered: buffered, currentHost: host)
     }
@@ -652,12 +693,11 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
     }
 
     func playerDidDismiss(playerVC: AVPlayerViewController) {
-        guard reportWatchHistory else { return }
-        guard let currentTime = playerVC.player?.currentTime().seconds, currentTime > 0 else { return }
-        WebRequest.reportWatchHistory(aid: playData.aid, cid: playData.cid, currentTime: Int(currentTime), epid: playData.epid, seasonId: playData.seasonId, subType: playData.subType)
+        persistCurrentProgress(player: playerVC.player, reportToServer: true, minReportDelta: 1)
     }
 
     func playerWillCleanUp(playerVC: AVPlayerViewController) {
+        persistCurrentProgress(player: playerVC.player, reportToServer: true, minReportDelta: 1)
         pendingInitialSeekPos = nil
         (playerVC.parent as? CommonPlayerViewController)?.autoPlayWhenReady = true
         invalidatePendingLoad(tearingDown: true)

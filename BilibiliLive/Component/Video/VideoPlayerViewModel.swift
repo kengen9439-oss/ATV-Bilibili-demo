@@ -277,13 +277,10 @@ class VideoPlayerViewModel {
         {
             return startTimeOverride
         }
-        if lastPlayCid == cid,
-           duration - playTimeInSecond > 5,
-           Settings.continuePlay
-        {
-            return playTimeInSecond
-        }
-        return nil
+        return LocalWatchProgressStore.shared.resolvedResumeSeconds(cid: cid,
+                                                                    serverCid: lastPlayCid,
+                                                                    serverSeconds: playTimeInSecond,
+                                                                    duration: duration)
     }
 
     func retryCurrent() {
