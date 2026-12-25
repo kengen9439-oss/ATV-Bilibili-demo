@@ -108,25 +108,31 @@ class DebugPlugin: NSObject, CommonPlayerPlugin {
         player status:\(player.status.rawValue)
         """
 
-        guard let log = player.currentItem?.accessLog() else { return logs }
-        guard let item = log.events.last else { return logs }
-        // 完整 uri 有几百字符，会把浮层其他信息挤掉，只显示 host（完整地址在日志里）
-        let host = URLComponents(string: item.uri ?? "")?.host ?? "-"
-        let addr = item.serverAddress ?? ""
-        let changes = item.numberOfServerAddressChanges
-        let dropped = item.numberOfDroppedVideoFrames
-        let stalls = item.numberOfStalls
-        let averageAudioBitrate = item.averageAudioBitrate
-        let averageVideoBitrate = item.averageVideoBitrate
-        let indicatedBitrate = item.indicatedBitrate
-        let observedBitrate = item.observedBitrate
-        logs += """
-        host:\(host), ip:\(addr), change:\(changes)
-        drop:\(dropped) stalls:\(stalls)
-        bitrate audio:\(bitrateStr(averageAudioBitrate)), video: \(bitrateStr(averageVideoBitrate))
-        observedBitrate:\(bitrateStr(observedBitrate))
-        indicatedAverageBitrate:\(bitrateStr(indicatedBitrate))
-        """
+        if let log = player.currentItem?.accessLog(), let item = log.events.last {
+            // 完整 uri 有几百字符，会把浮层其他信息挤掉，只显示 host（完整地址在日志里）
+            let host = URLComponents(string: item.uri ?? "")?.host ?? "-"
+            let addr = item.serverAddress ?? ""
+            let changes = item.numberOfServerAddressChanges
+            let dropped = item.numberOfDroppedVideoFrames
+            let stalls = item.numberOfStalls
+            let averageAudioBitrate = item.averageAudioBitrate
+            let averageVideoBitrate = item.averageVideoBitrate
+            let indicatedBitrate = item.indicatedBitrate
+            let observedBitrate = item.observedBitrate
+            logs += "\n" + """
+            host:\(host), ip:\(addr), change:\(changes)
+            drop:\(dropped) stalls:\(stalls)
+            bitrate audio:\(bitrateStr(averageAudioBitrate)), video: \(bitrateStr(averageVideoBitrate))
+            observedBitrate:\(bitrateStr(observedBitrate))
+            indicatedAverageBitrate:\(bitrateStr(indicatedBitrate))
+            """
+        }
+        if let errEvent = player.currentItem?.errorLog()?.events.last {
+            let errComment = errEvent.errorComment ?? ""
+            logs += "\nerrorLog: \(errEvent.errorStatusCode) \(errEvent.errorDomain) \(errComment)"
+        } else if let err = player.currentItem?.error as NSError? {
+            logs += "\nitemError: \(err.domain)(\(err.code)) \(err.localizedDescription)"
+        }
 
         if let additionDebugInfo = additionDebugInfo?(), !additionDebugInfo.isEmpty {
             logs = additionDebugInfo + "\n" + logs

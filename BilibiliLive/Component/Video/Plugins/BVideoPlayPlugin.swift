@@ -31,7 +31,14 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
     private var currentPlaybackTime: Double = 0
     /// 首次起播若有历史续播位置，先门控 autoPlayWhenReady，待 seek 完成后再正式开播，避免白下/闪播 0:00 片头
     private var pendingInitialSeekPos: Int?
-    private var hasAttemptedCompatibilityFallback = false
+    private enum RecoveryStage {
+        case initial
+        case hdrRawCompat
+        case compatibilityFallback
+    }
+
+    private var recoveryStage: RecoveryStage = .initial
+    private var hdrRecoveryNotes = [String]()
     // 记录最近一次实际用于加载的 maxQuality/streamIndex，host 切换时原样复用，
     // 不去动用户当前的画质模式（自动多档 fallback 还是手动锁定某一档）
     private var lastMaxQuality: Int?
@@ -126,7 +133,7 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         containerView = container
     }
 
-    private func showFallbackToast(_ text: String) {
+    private func showFallbackToast(_ text: String, duration: TimeInterval = 3.2) {
         guard let containerView else { return }
         if fallbackToastView == nil {
             let glass = BLTheme.makeGlassView(cornerRadius: 18,
@@ -139,6 +146,7 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
             label.font = .systemFont(ofSize: 25, weight: .semibold)
             label.textColor = .white
             label.textAlignment = .center
+            label.numberOfLines = 2
             label.tag = 9001
             glass.contentView.addSubview(label)
             label.snp.makeConstraints { make in
@@ -148,6 +156,8 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
             glass.snp.makeConstraints { make in
                 make.centerX.equalToSuperview()
                 make.top.equalToSuperview().offset(48)
+                make.left.greaterThanOrEqualToSuperview().offset(80)
+                make.right.lessThanOrEqualToSuperview().offset(-80)
             }
             fallbackToastView = glass
         }
@@ -168,14 +178,14 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
             })
         }
         fallbackToastHideWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.6, execute: workItem)
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: workItem)
     }
 
     private func startStartupWatchdog(generation: Int) {
         startupWatchdogTask?.cancel()
         guard reportWatchHistory else { return }
         startupWatchdogTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
             guard let self,
                   !Task.isCancelled,
                   self.loadGeneration == generation,
@@ -186,25 +196,43 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
             if player.timeControlStatus == .playing || (elapsed.isFinite && elapsed > 0.2) {
                 return
             }
-            if !self.hasAttemptedCompatibilityFallback {
-                self.hasAttemptedCompatibilityFallback = true
-                let fallback = self.pickCompatibilityFallback()
-                let fallbackDesc = fallback.streamIndex.map(String.init) ?? "auto"
-                Logger.warn("[player] 起播超过 8 秒未出画面，触发兼容性自动降级 streamIndex=\(fallbackDesc) host=\(fallback.preferredHost ?? "-")")
-                self.showFallbackToast("当前高规格/HDR 流加载超时，已自动切换兼容清晰度")
-                await self.recoverWithCompatibilityFallback(streamIndex: fallback.streamIndex,
-                                                            preferredHost: fallback.preferredHost,
-                                                            reason: "起播等待超过 8 秒未出画面",
-                                                            showToast: false)
-            } else {
-                self.onLoadFailure?("视频加载超时（当前清晰度或 HDR 流可能不兼容），请在清晰度菜单尝试切换至 4K/1080P SDR。")
+            if let item = player.currentItem,
+               item.status == .readyToPlay,
+               self.bufferedSeconds(of: item) >= 0.5
+            {
+                try? await Task.sleep(nanoseconds: 6_000_000_000)
+                guard !Task.isCancelled,
+                      self.loadGeneration == generation,
+                      let player = self.playerVC?.player,
+                      !self.isUserPaused
+                else { return }
+                let graceElapsed = player.currentTime().seconds
+                if player.timeControlStatus == .playing || (graceElapsed.isFinite && graceElapsed > 0.2) {
+                    return
+                }
             }
+            guard let currentPlayer = self.playerVC?.player else { return }
+            let statusVal = currentPlayer.currentItem?.status.rawValue ?? -1
+            let buffered = currentPlayer.currentItem.map { self.bufferedSeconds(of: $0) } ?? 0
+            let waiting = currentPlayer.reasonForWaitingToPlay?.rawValue ?? "-"
+            let reason = "status=\(statusVal) buf=\(String(format: "%.1fs", buffered)) wait=\(waiting)"
+            Logger.warn("[player] 起播超时未出画面: \(reason)")
+            await self.handlePlaybackFailureOrTimeout(reason: reason, shortCode: "超时", isTimeout: true)
         }
     }
 
     /// 供 DebugPlugin 浮层显示的网络诊断信息
     var networkDebugInfo: String {
         var lines = [String]()
+        if let summary = playerDelegate?.primaryVideoCodecSummary, !summary.isEmpty {
+            lines.append("stream: \(summary)")
+        }
+        if let hdrInit = playerDelegate?.hdrInitDiagnostic, !hdrInit.isEmpty {
+            lines.append("hdr init: \(hdrInit)")
+        }
+        if !hdrRecoveryNotes.isEmpty {
+            lines.append("hdr notes: \(hdrRecoveryNotes.joined(separator: " | "))")
+        }
         if let mode = playerDelegate?.effectiveTransportMode, mode != .direct {
             lines.append("transport: \(mode == .accelerated ? "accel" : "proxy")")
         }
@@ -224,6 +252,7 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         pendingInitialSeekPos = nil
         (playerVC?.parent as? CommonPlayerViewController)?.autoPlayWhenReady = true
         let reason = formatFailureReason(from: player.currentItem)
+        let shortCode = shortFailureCode(from: player.currentItem)
         Logger.warn("[player] AVPlayerItem failed: \(reason)")
 
         // 加速传输整体失败时优先有限恢复为直连；用户暂停时不擅自续播（由恢复路径保护）。
@@ -234,21 +263,73 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
             return
         }
 
-        // 自动兼容性降级：回退到 SDR / AVC / 标准 AAC / 备用 CDN 重试一次，避免直接显示红色禁止图标。
-        if !hasAttemptedCompatibilityFallback {
-            hasAttemptedCompatibilityFallback = true
-            let fallback = pickCompatibilityFallback()
-            let fallbackDesc = fallback.streamIndex.map(String.init) ?? "auto"
-            Logger.info("[player] 触发兼容性自动降级 streamIndex=\(fallbackDesc) host=\(fallback.preferredHost ?? "-")")
-            Task { @MainActor [weak self] in
-                await self?.recoverWithCompatibilityFallback(streamIndex: fallback.streamIndex,
-                                                             preferredHost: fallback.preferredHost,
-                                                             reason: reason)
-            }
+        Task { @MainActor [weak self] in
+            await self?.handlePlaybackFailureOrTimeout(reason: reason, shortCode: shortCode, isTimeout: false)
+        }
+    }
+
+    private func shortFailureCode(from item: AVPlayerItem?) -> String {
+        if let err = item?.error as NSError? {
+            return "err=\(err.code)"
+        }
+        if let event = item?.errorLog()?.events.last {
+            return "code=\(event.errorStatusCode)"
+        }
+        return "未知"
+    }
+
+    @MainActor
+    private func handlePlaybackFailureOrTimeout(reason: String, shortCode: String, isTimeout: Bool) async {
+        let stageName = isTimeout ? "timeout" : "fail"
+        if recoveryStage == .initial && playerDelegate?.isHDR == true {
+            let note = "stage1(\(stageName), \(playerDelegate?.primaryVideoCodecSummary ?? "-"), \(playerDelegate?.hdrInitDiagnostic ?? "-")): \(reason)"
+            hdrRecoveryNotes.append(note)
+            recoveryStage = .hdrRawCompat
+            Logger.info("[hdr] \(note) -> 尝试原生兼容模式")
+            showFallbackToast("HDR 尝试原生兼容模式...", duration: 2.4)
+            await recoverWithStream(streamIndex: lastStreamIndex,
+                                    maxQuality: lastMaxQuality,
+                                    preferredHost: nil,
+                                    hdrStrategy: .rawUpstreamCompat,
+                                    forceStandardAudio: true,
+                                    reason: reason,
+                                    notifyQualitySync: false)
             return
         }
 
-        onLoadFailure?("视频解码或拉流失败，请尝试切换清晰度或检查网络分流。\n\(reason)")
+        if recoveryStage != .compatibilityFallback {
+            let failedFromHDR = (playerDelegate?.isHDR == true) || !hdrRecoveryNotes.isEmpty
+            let note = "\(recoveryStage)(\(stageName), \(playerDelegate?.primaryVideoCodecSummary ?? "-")): \(reason)"
+            hdrRecoveryNotes.append(note)
+            recoveryStage = .compatibilityFallback
+            let fallback = pickCompatibilityFallback()
+            let fallbackDesc = fallback.streamIndex.map(String.init) ?? "auto"
+            let targetLabel: String
+            if let idx = fallback.streamIndex, playData.videoPlayURLInfo.dash.video.indices.contains(idx) {
+                let stream = playData.videoPlayURLInfo.dash.video[idx]
+                let badge = BVideoQualityPlugin.shortQualityBadge(for: stream)
+                let codec = StreamMenuFormatting.vodCodecLabel(stream.codecs)
+                targetLabel = "\(badge) \(codec)"
+            } else {
+                targetLabel = "兼容清晰度"
+            }
+            Logger.info("[player] 触发兼容性自动降级 streamIndex=\(fallbackDesc) host=\(fallback.preferredHost ?? "-") target=\(targetLabel) reason=\(reason)")
+            let toastText = failedFromHDR
+                ? "HDR 无法播放(\(shortCode))，已切至 \(targetLabel)（Debug可看详情）"
+                : "播放异常(\(shortCode))，已切换至 \(targetLabel)"
+            showFallbackToast(toastText, duration: 4.5)
+            await recoverWithStream(streamIndex: fallback.streamIndex,
+                                    maxQuality: nil,
+                                    preferredHost: fallback.preferredHost,
+                                    hdrStrategy: .patchedHvc1,
+                                    forceStandardAudio: true,
+                                    reason: reason,
+                                    notifyQualitySync: true)
+            return
+        }
+
+        let details = hdrRecoveryNotes.isEmpty ? reason : "\(reason)\n\(hdrRecoveryNotes.joined(separator: "\n"))"
+        onLoadFailure?("视频解码或拉流失败，请尝试切换清晰度或检查网络分流。\n\(details)")
     }
 
     private func formatFailureReason(from item: AVPlayerItem?) -> String {
@@ -296,7 +377,7 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
                                                          rhsId: rhs.element.id,
                                                          rhsCodecs: rhs.element.codecs,
                                                          rhsBandwidth: rhs.element.bandwidth,
-                                                         preferAvc: false)
+                                                         preferAvc: Settings.preferAvc)
            }).first
         {
             return (bestSDR.offset, altHost)
@@ -318,14 +399,14 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
     }
 
     @MainActor
-    private func recoverWithCompatibilityFallback(streamIndex: Int?,
-                                                  preferredHost: String?,
-                                                  reason: String,
-                                                  showToast: Bool = true) async
+    private func recoverWithStream(streamIndex: Int?,
+                                   maxQuality: Int?,
+                                   preferredHost: String?,
+                                   hdrStrategy: HDRPlaybackStrategy,
+                                   forceStandardAudio: Bool,
+                                   reason: String,
+                                   notifyQualitySync: Bool) async
     {
-        if showToast {
-            showFallbackToast("已自动切换至兼容清晰度")
-        }
         let currentTime = playerVC?.player?.currentTime().seconds ?? 0
         if currentTime.isFinite && currentTime > 0 {
             currentPlaybackTime = currentTime
@@ -347,12 +428,16 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
             try await playmedia(urlInfo: playData.videoPlayURLInfo,
                                 playerInfo: playData.playerInfo,
                                 generation: generation,
+                                maxQuality: maxQuality,
                                 streamIndex: streamIndex,
                                 preferredHost: preferredHost,
                                 isQualitySwitch: true,
                                 forceTransport: .direct,
-                                forceStandardAudio: true)
-            onCompatibilityFallback?(streamIndex)
+                                forceStandardAudio: forceStandardAudio,
+                                hdrStrategy: hdrStrategy)
+            if notifyQualitySync {
+                onCompatibilityFallback?(streamIndex)
+            }
             if let newPlayer = playerVC?.player {
                 if currentPlaybackTime > 0 {
                     let tolerance = CMTime(seconds: 1, preferredTimescale: 1)
@@ -365,7 +450,7 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         } catch is CancellationError {
             return
         } catch {
-            Logger.warn("[player] 兼容性自动降级失败: \(error)")
+            Logger.warn("[player] 恢复播放失败(hdrStrategy=\(hdrStrategy)): \(error)")
             onLoadFailure?("视频解码或拉流失败，请尝试切换清晰度或检查网络分流。\n\(reason)")
         }
     }
@@ -712,7 +797,8 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         if isQualitySwitch {
             pendingInitialSeekPos = nil
         } else {
-            hasAttemptedCompatibilityFallback = false
+            recoveryStage = .initial
+            hdrRecoveryNotes.removeAll()
         }
         acceleratedRecoveryAttempts = 0
         acceleratedWaitingSince = nil
@@ -779,7 +865,8 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
                            preferredHost: String? = nil,
                            isQualitySwitch: Bool = false,
                            forceTransport: MediaTransportMode? = nil,
-                           forceStandardAudio: Bool = false) async throws
+                           forceStandardAudio: Bool = false,
+                           hdrStrategy: HDRPlaybackStrategy = .patchedHvc1) async throws
     {
         _ = try ensureActiveLoad(generation)
         let prepared = try await preparedMedia(urlInfo: urlInfo,
@@ -789,7 +876,8 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
                                                preferredHost: preferredHost,
                                                isQualitySwitch: isQualitySwitch,
                                                forceTransport: forceTransport,
-                                               forceStandardAudio: forceStandardAudio)
+                                               forceStandardAudio: forceStandardAudio,
+                                               hdrStrategy: hdrStrategy)
         // The await above may finish after a newer load generation. Validate
         // before retaining its resource-loader delegate or touching the player.
         let playerVC = try ensureActiveLoad(generation)
@@ -815,12 +903,14 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
                                preferredHost: String?,
                                isQualitySwitch: Bool,
                                forceTransport: MediaTransportMode? = nil,
-                               forceStandardAudio: Bool = false) async throws -> PreparedPlayerMedia
+                               forceStandardAudio: Bool = false,
+                               hdrStrategy: HDRPlaybackStrategy = .patchedHvc1) async throws -> PreparedPlayerMedia
     {
         // 传输模式快照：设置只影响新建播放资源，已开始的不重建
         let mode = forceTransport ?? (Settings.multiCDNEnabled ? .accelerated : .direct)
         if !isQualitySwitch,
            !forceStandardAudio,
+           hdrStrategy == .patchedHvc1,
            maxQuality == nil,
            streamIndex == nil,
            preferredHost == nil,
@@ -859,7 +949,8 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
                                                     transportMode: mode,
                                                     epid: playData.epid,
                                                     forceStandardAudio: forceStandardAudio,
-                                                    enableIFrameThumbnails: enableIFrameThumbnails && !forceStandardAudio)
+                                                    enableIFrameThumbnails: enableIFrameThumbnails && !forceStandardAudio,
+                                                    hdrStrategy: hdrStrategy)
     }
 
     /// 加速传输不可恢复时的有限直连恢复：记录播放时间与用户暂停意图，
@@ -934,6 +1025,8 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         // 保存当前播放位置
         currentPlaybackTime = safeTime
         currentQualityId = qualityId
+        recoveryStage = .initial
+        hdrRecoveryNotes.removeAll()
 
         // 关掉 readyToPlay 自动 play，避免先从 0:00 起播再跳回 currentPlaybackTime
         let commonVC = playerVC?.parent as? CommonPlayerViewController

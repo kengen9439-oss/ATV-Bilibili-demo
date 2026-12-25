@@ -12,6 +12,258 @@ import Swifter
 import SwiftyJSON
 import UIKit
 
+enum HDRPlaybackStrategy: Hashable, Sendable {
+    case patchedHvc1
+    case rawUpstreamCompat
+}
+
+private enum MP4InitPatcher {
+    struct InspectionResult {
+        let patchedData: Data?
+        let originalFourCC: String?
+        let patchedToHvc1: Bool
+        let profileIdc: Int?
+        let levelIdc: Int?
+        let hasParameterSets: Bool
+        let transferCharacteristics: Int?
+
+        var summary: String {
+            let fourCC = originalFourCC ?? "?"
+            let patchTag = patchedToHvc1 ? "->hvc1" : ""
+            let profile = profileIdc.map { "p\($0)" } ?? "p?"
+            let level = levelIdc.map { "L\($0)" } ?? "L?"
+            let ps = hasParameterSets ? "ps=ok" : "ps=missing"
+            let transfer: String
+            switch transferCharacteristics {
+            case 16:
+                transfer = "tr=PQ(16)"
+            case 18:
+                transfer = "tr=HLG(18)"
+            case 1:
+                transfer = "tr=BT709(1)"
+            case let value?:
+                transfer = "tr=\(value)"
+            case nil:
+                transfer = "tr=?"
+            }
+            return "\(fourCC)\(patchTag) \(profile).\(level) \(ps) \(transfer)"
+        }
+    }
+
+    private struct BoxHeader {
+        let type: String
+        let payloadStart: Int
+        let end: Int
+        let start: Int
+        let headerSize: Int
+    }
+
+    private static let supportedVideoFourCCs: Set<String> = ["hev1", "hvc1", "dvh1", "dvhe"]
+
+    private static func readUInt16BE(in bytes: [UInt8], at offset: Int) -> UInt16? {
+        guard offset >= 0, offset + 2 <= bytes.count else { return nil }
+        return (UInt16(bytes[offset]) << 8) | UInt16(bytes[offset + 1])
+    }
+
+    private static func readUInt32BE(in bytes: [UInt8], at offset: Int) -> UInt32? {
+        guard offset >= 0, offset + 4 <= bytes.count else { return nil }
+        return (UInt32(bytes[offset]) << 24)
+            | (UInt32(bytes[offset + 1]) << 16)
+            | (UInt32(bytes[offset + 2]) << 8)
+            | UInt32(bytes[offset + 3])
+    }
+
+    private static func readUInt64BE(in bytes: [UInt8], at offset: Int) -> UInt64? {
+        guard offset >= 0, offset + 8 <= bytes.count else { return nil }
+        var value: UInt64 = 0
+        for idx in 0..<8 {
+            value = (value << 8) | UInt64(bytes[offset + idx])
+        }
+        return value
+    }
+
+    private static func readFourCC(in bytes: [UInt8], at offset: Int) -> String? {
+        guard offset >= 0, offset + 4 <= bytes.count else { return nil }
+        return String(bytes: bytes[offset..<(offset + 4)], encoding: .ascii)
+    }
+
+    private static func iterateBoxes(in bytes: [UInt8], range: Range<Int>, body: (BoxHeader) -> Void) {
+        var cursor = range.lowerBound
+        while cursor + 8 <= range.upperBound {
+            guard let rawSize = readUInt32BE(in: bytes, at: cursor),
+                  let type = readFourCC(in: bytes, at: cursor + 4)
+            else {
+                break
+            }
+            let headerSize: Int
+            let boxSize: Int
+            if rawSize == 1 {
+                guard cursor + 16 <= range.upperBound,
+                      let extSize = readUInt64BE(in: bytes, at: cursor + 8),
+                      extSize <= UInt64(Int.max)
+                else {
+                    break
+                }
+                headerSize = 16
+                boxSize = Int(extSize)
+            } else if rawSize == 0 {
+                headerSize = 8
+                boxSize = range.upperBound - cursor
+            } else {
+                headerSize = 8
+                boxSize = Int(rawSize)
+            }
+            guard boxSize >= headerSize else { break }
+            let boxEnd = cursor + boxSize
+            guard boxEnd <= range.upperBound else { break }
+            body(BoxHeader(type: type, payloadStart: cursor + headerSize, end: boxEnd, start: cursor, headerSize: headerSize))
+            cursor = boxEnd
+        }
+    }
+
+    private static func parseHvcC(in bytes: [UInt8], range: Range<Int>) -> (profileIdc: Int?, levelIdc: Int?, hasParameterSets: Bool) {
+        let p = range.lowerBound
+        guard range.upperBound - p >= 23 else {
+            return (nil, nil, false)
+        }
+        let profileIdc = Int(bytes[p + 1] & 0x1F)
+        let levelIdc = Int(bytes[p + 12])
+        let numOfArrays = Int(bytes[p + 22])
+
+        var cursor = p + 23
+        var hasVPS = false
+        var hasSPS = false
+        var hasPPS = false
+        for _ in 0..<numOfArrays {
+            guard cursor + 3 <= range.upperBound,
+                  let numNalus = readUInt16BE(in: bytes, at: cursor + 1)
+            else {
+                break
+            }
+            let nalType = bytes[cursor] & 0x3F
+            cursor += 3
+            var arrayValid = true
+            for _ in 0..<Int(numNalus) {
+                guard cursor + 2 <= range.upperBound,
+                      let naluLen = readUInt16BE(in: bytes, at: cursor)
+                else {
+                    arrayValid = false
+                    break
+                }
+                cursor += 2 + Int(naluLen)
+                guard cursor <= range.upperBound else {
+                    arrayValid = false
+                    break
+                }
+            }
+            guard arrayValid else { break }
+            if numNalus > 0 {
+                if nalType == 32 {
+                    hasVPS = true
+                } else if nalType == 33 {
+                    hasSPS = true
+                } else if nalType == 34 {
+                    hasPPS = true
+                }
+            }
+        }
+        return (profileIdc, levelIdc, hasVPS && hasSPS && hasPPS)
+    }
+
+    static func inspectAndPatch(data: Data, allowPatchHev1ToHvc1: Bool) -> InspectionResult {
+        let bytes = [UInt8](data)
+        var originalFourCC: String?
+        var fourCCOffset: Int?
+        var profileIdc: Int?
+        var levelIdc: Int?
+        var hasParameterSets = false
+        var transferCharacteristics: Int?
+
+        iterateBoxes(in: bytes, range: 0..<bytes.count) { moov in
+            guard moov.type == "moov" else { return }
+            iterateBoxes(in: bytes, range: moov.payloadStart..<moov.end) { trak in
+                guard trak.type == "trak", originalFourCC == nil else { return }
+                iterateBoxes(in: bytes, range: trak.payloadStart..<trak.end) { mdia in
+                    guard mdia.type == "mdia", originalFourCC == nil else { return }
+                    iterateBoxes(in: bytes, range: mdia.payloadStart..<mdia.end) { minf in
+                        guard minf.type == "minf", originalFourCC == nil else { return }
+                        iterateBoxes(in: bytes, range: minf.payloadStart..<minf.end) { stbl in
+                            guard stbl.type == "stbl", originalFourCC == nil else { return }
+                            iterateBoxes(in: bytes, range: stbl.payloadStart..<stbl.end) { stsd in
+                                guard stsd.type == "stsd", originalFourCC == nil else { return }
+                                let entriesStart = stsd.payloadStart + 8
+                                guard entriesStart <= stsd.end,
+                                      let rawEntryCount = readUInt32BE(in: bytes, at: stsd.payloadStart + 4)
+                                else {
+                                    return
+                                }
+                                let maxEntries = Int(min(rawEntryCount, 8))
+                                var seenEntries = 0
+                                iterateBoxes(in: bytes, range: entriesStart..<stsd.end) { entry in
+                                    guard seenEntries < maxEntries, originalFourCC == nil else { return }
+                                    seenEntries += 1
+                                    guard supportedVideoFourCCs.contains(entry.type) else { return }
+                                    originalFourCC = entry.type
+                                    fourCCOffset = entry.start + 4
+
+                                    let childStart = entry.payloadStart + 78
+                                    guard childStart <= entry.end else { return }
+                                    iterateBoxes(in: bytes, range: childStart..<entry.end) { child in
+                                        if child.type == "hvcC" {
+                                            let parsed = parseHvcC(in: bytes, range: child.payloadStart..<child.end)
+                                            profileIdc = parsed.profileIdc
+                                            levelIdc = parsed.levelIdc
+                                            hasParameterSets = parsed.hasParameterSets
+                                        } else if child.type == "colr" {
+                                            let p = child.payloadStart
+                                            if child.end - p >= 10,
+                                               readFourCC(in: bytes, at: p) == "nclx",
+                                               let transfer = readUInt16BE(in: bytes, at: p + 6)
+                                            {
+                                                transferCharacteristics = Int(transfer)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if allowPatchHev1ToHvc1,
+           originalFourCC == "hev1",
+           hasParameterSets,
+           let offset = fourCCOffset,
+           offset + 4 <= data.count
+        {
+            var mutable = data
+            let base = mutable.startIndex
+            mutable.replaceSubrange((base + offset)..<(base + offset + 4), with: [0x68, 0x76, 0x63, 0x31])
+            return InspectionResult(
+                patchedData: mutable,
+                originalFourCC: originalFourCC,
+                patchedToHvc1: true,
+                profileIdc: profileIdc,
+                levelIdc: levelIdc,
+                hasParameterSets: hasParameterSets,
+                transferCharacteristics: transferCharacteristics
+            )
+        }
+
+        return InspectionResult(
+            patchedData: nil,
+            originalFourCC: originalFourCC,
+            patchedToHvc1: false,
+            profileIdc: profileIdc,
+            levelIdc: levelIdc,
+            hasParameterSets: hasParameterSets,
+            transferCharacteristics: transferCharacteristics
+        )
+    }
+}
+
 class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate {
     enum URLs {
         static let customScheme = "atv"
@@ -42,10 +294,23 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
         }
     }
 
+    private struct VideoStreamSpec {
+        let videoInfoIndex: Int
+        let info: VideoPlayURLInfo.DashInfo.DashMediaInfo
+        let url: String
+        let isHDR10: Bool
+        let isDolby: Bool
+        var patchedToHvc1: Bool
+        var detectedTransfer: Int?
+    }
+
     private var audioPlaylist = ""
     private var videoPlaylist = ""
     private var backupVideoPlaylist = ""
     private var masterPlaylist = ""
+    private var masterPlaylistTail = ""
+    private var videoStreamSpecs = [VideoStreamSpec]()
+    private var hdrStrategy: HDRPlaybackStrategy = .patchedHvc1
 
     private let badRequestErrorCode = 455
 
@@ -65,10 +330,12 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
     private var hasSubtitle = false
     private var hasPreferSubtitleAdded = false
     private var httpServer = HttpServer()
+    private var httpServerStarted = false
     private var aid = 0
     private var epid: Int?
     private(set) var httpPort = 0
     private(set) var isHDR = false
+    private(set) var primaryVideoCodecSummary = ""
     /// 首选视频流的全部 CDN 候选，按 host 去重，供 CDNDiagnostics 实测
     private(set) var cdnCandidates = [String]()
     /// 首选视频流的声明带宽（bps），access log 的 indicatedBitrate 尚未就绪时作健康检测兜底
@@ -89,6 +356,9 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
     private let proxyRegistry = MediaProxyRegistry()
     private let diagLock = NSLock()
     private var _accelerationText = ""
+    private let initLock = NSLock()
+    private var initSegments = [String: Data]()
+    private var _hdrInitDiagnostic = ""
     /// 播放中途检测到当前 host 吞吐撑不住时，外部（BVideoPlayPlugin）指定的优先 host，
     /// sidx 探测会把它排到候选队首，覆盖默认 URL 顺序
     private var preferredHost: String?
@@ -110,6 +380,54 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
         diagLock.unlock()
     }
 
+    var hdrInitDiagnostic: String {
+        initLock.lock()
+        defer { initLock.unlock() }
+        return _hdrInitDiagnostic
+    }
+
+    private func setHDRInitDiagnostic(_ text: String) {
+        initLock.lock()
+        _hdrInitDiagnostic = text
+        initLock.unlock()
+    }
+
+    private func storeInitSegment(_ data: Data, forKey key: String) {
+        initLock.lock()
+        initSegments[key] = data
+        initLock.unlock()
+    }
+
+    private func initSegment(forKey key: String) -> Data? {
+        initLock.lock()
+        defer { initLock.unlock() }
+        return initSegments[key]
+    }
+
+    private func clearInitSegments() {
+        initLock.lock()
+        initSegments.removeAll()
+        initLock.unlock()
+    }
+
+    private func ensureHttpServerStarted() -> Bool {
+        if httpServerStarted && httpPort > 0 {
+            return true
+        }
+        httpServer.listenAddressIPv4 = "127.0.0.1"
+        do {
+            try httpServer.start(0, forceIPv4: true)
+            bindHttpServer()
+            httpPort = (try? httpServer.port()) ?? 0
+            httpServerStarted = httpPort > 0
+            return httpServerStarted
+        } catch {
+            Logger.warn("local http server failed: \(error)")
+            httpServerStarted = false
+            return false
+        }
+    }
+
     var infoDebugText: String {
         let videoCodec = playInfo?.dash.video.map({ $0.codecs }).prefix(5).joined(separator: ",") ?? "nil"
         let audioCodec = playInfo?.dash.audio?.map({ $0.codecs }).prefix(5).joined(separator: ",") ?? "nil"
@@ -122,14 +440,21 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
 
     private func reset() {
         playlists.removeAll()
+        videoInfo.removeAll()
+        videoStreamSpecs.removeAll()
         audioRenditionIndex = 0
         hasAudioInMasterListAdded = false
+        hasPreferSubtitleAdded = false
         primaryAudioInfo = nil
         iframeStreamInfo = nil
         isHDR = false
+        primaryVideoCodecSummary = ""
         proxyAvailable = false
         proxyRegistry.removeAll()
+        clearInitSegments()
+        setHDRInitDiagnostic("")
         updateAccelerationText("")
+        masterPlaylistTail = ""
         masterPlaylist = """
         #EXTM3U
         #EXT-X-VERSION:6
@@ -190,7 +515,12 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
         return parts.joined(separator: ".")
     }
 
-    private static func normalizedHLSVideoCodec(_ raw: String, isHDR10: Bool) -> (codecs: String, supplemental: String, videoRange: String?) {
+    private static func normalizedHLSVideoCodec(_ raw: String,
+                                                isHDR10: Bool,
+                                                hdrStrategy: HDRPlaybackStrategy,
+                                                patchedToHvc1: Bool,
+                                                detectedTransfer: Int?) -> (codecs: String, supplemental: String, videoRange: String)
+    {
         let lower = raw.lowercased()
         if lower == "dvh1.08.07" || lower == "dvh1.08.03" || lower == "dvhe.08.07" || lower == "dvhe.08.03" {
             return ("hvc1.2.4.L153.b0", "\(raw)/db4h", "HLG")
@@ -201,45 +531,86 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
         if lower.hasPrefix("dvh1.05") || lower.hasPrefix("dvhe.05") {
             return (raw, "", "PQ")
         }
-        if lower.hasPrefix("hev1.") || lower.hasPrefix("hvc1.") {
-            var normalized = clampHEVCLevelIfNeeded(raw, maxLevel: 153)
-            if isHDR10, normalized.lowercased().hasPrefix("hev1.") {
-                normalized = "hvc1." + normalized.dropFirst(5)
+        if isHDR10 {
+            if hdrStrategy == .rawUpstreamCompat {
+                return (raw, "", "PQ")
             }
-            return (normalized, "", isHDR10 ? "PQ" : "SDR")
+            let range = (detectedTransfer == 18) ? "HLG" : "PQ"
+            if patchedToHvc1, lower.hasPrefix("hev1.") {
+                let clamped = clampHEVCLevelIfNeeded(raw, maxLevel: 153)
+                return ("hvc1." + clamped.dropFirst(5), "", range)
+            }
+            if lower.hasPrefix("hvc1.") {
+                return (clampHEVCLevelIfNeeded(raw, maxLevel: 153), "", range)
+            }
+            return (raw, "", range)
         }
-        return (raw, "", isHDR10 ? "PQ" : "SDR")
+        if lower.hasPrefix("hev1.") || lower.hasPrefix("hvc1.") {
+            return (clampHEVCLevelIfNeeded(raw, maxLevel: 153), "", "SDR")
+        }
+        return (raw, "", "SDR")
     }
 
     private func addVideoPlayBackInfo(info: VideoPlayURLInfo.DashInfo.DashMediaInfo, url: String, duration: Int) {
-        // 黑名单已经在 setBilibili 中过滤了，这里不需要再检查
-        let subtitlePlaceHolder = hasSubtitle ? ",SUBTITLES=\"subs\"" : ""
         let isDolby = info.id == MediaQualityEnum.quality_hdr_dolby.qn
         let isHDR10 = info.id == 125
-        let isHDR = isDolby || isHDR10
-        if isHDR {
+        if isDolby || isHDR10 {
             self.isHDR = true
         }
-        let normalized = Self.normalizedHLSVideoCodec(info.codecs, isHDR10: isHDR10)
-        let codecs = normalized.codecs
-        var supplementCodesc = normalized.supplemental
-        let videoRange = normalized.videoRange ?? (isHDR ? "HLG" : "SDR")
-        let framerate = Self.normalizedHLSFrameRate(info.frame_rate)
-        if isHDR && supplementCodesc.isEmpty && !info.codecs.lowercased().hasPrefix("hvc1") && !info.codecs.lowercased().hasPrefix("hev1") && !info.codecs.lowercased().hasPrefix("dvh1.05") && !info.codecs.lowercased().hasPrefix("dvhe.05") {
-            Logger.warn("unknown hdr codecs: \(info.codecs)")
-        }
+        let index = videoInfo.count
+        videoStreamSpecs.append(VideoStreamSpec(videoInfoIndex: index,
+                                                info: info,
+                                                url: url,
+                                                isHDR10: isHDR10,
+                                                isDolby: isDolby,
+                                                patchedToHvc1: false,
+                                                detectedTransfer: nil))
+        videoInfo.append(PlaybackInfo(info: info, url: url, duration: duration, isVideo: true))
+    }
 
-        if supplementCodesc.count > 0 {
-            supplementCodesc = ",SUPPLEMENTAL-CODECS=\"\(supplementCodesc)\""
-        }
-        let streamIndexParam = playInfo?.dash.video.firstIndex(of: info).map { "&streamIndex=\($0)" } ?? ""
-        let content = """
-        #EXT-X-STREAM-INF:AUDIO="audio"\(subtitlePlaceHolder),CODECS="\(codecs)"\(supplementCodesc),RESOLUTION=\(info.width ?? 0)x\(info.height ?? 0),FRAME-RATE=\(framerate),BANDWIDTH=\(Self.peakBandwidth(forAverage: info.bandwidth)),AVERAGE-BANDWIDTH=\(info.bandwidth),VIDEO-RANGE=\(videoRange)
-        \(URLs.customDashPrefix)\(videoInfo.count)?codec=\(info.codecs)&rate=\(info.frame_rate ?? framerate)&width=\(info.width ?? 0)&host=\(URL(string: url)?.host ?? "none")&range=\(info.id)\(streamIndexParam)
+    private func rebuildMasterPlaylist() {
+        let subtitlePlaceHolder = hasSubtitle ? ",SUBTITLES=\"subs\"" : ""
+        var playlist = """
+        #EXTM3U
+        #EXT-X-VERSION:6
+        #EXT-X-INDEPENDENT-SEGMENTS
+
 
         """
-        masterPlaylist.append(content)
-        videoInfo.append(PlaybackInfo(info: info, url: url, duration: duration, isVideo: true))
+        for spec in videoStreamSpecs {
+            let info = spec.info
+            let isHDR = spec.isDolby || spec.isHDR10
+            let normalized = Self.normalizedHLSVideoCodec(info.codecs,
+                                                          isHDR10: spec.isHDR10,
+                                                          hdrStrategy: hdrStrategy,
+                                                          patchedToHvc1: spec.patchedToHvc1,
+                                                          detectedTransfer: spec.detectedTransfer)
+            let codecs = normalized.codecs
+            var supplementCodecs = normalized.supplemental
+            let videoRange = normalized.videoRange
+            var framerate = Self.normalizedHLSFrameRate(info.frame_rate)
+            if spec.isHDR10 && hdrStrategy == .rawUpstreamCompat {
+                if let value = Double(framerate), value > 30 {
+                    framerate = "30"
+                }
+            }
+            if isHDR && supplementCodecs.isEmpty && !info.codecs.lowercased().hasPrefix("hvc1") && !info.codecs.lowercased().hasPrefix("hev1") && !info.codecs.lowercased().hasPrefix("dvh1.05") && !info.codecs.lowercased().hasPrefix("dvhe.05") {
+                Logger.warn("unknown hdr codecs: \(info.codecs)")
+            }
+            if !supplementCodecs.isEmpty {
+                supplementCodecs = ",SUPPLEMENTAL-CODECS=\"\(supplementCodecs)\""
+            }
+            let streamIndexParam = playInfo?.dash.video.firstIndex(of: info).map { "&streamIndex=\($0)" } ?? ""
+            let content = """
+            #EXT-X-STREAM-INF:AUDIO="audio"\(subtitlePlaceHolder),CODECS="\(codecs)"\(supplementCodecs),RESOLUTION=\(info.width ?? 0)x\(info.height ?? 0),FRAME-RATE=\(framerate),BANDWIDTH=\(Self.peakBandwidth(forAverage: info.bandwidth)),AVERAGE-BANDWIDTH=\(info.bandwidth),VIDEO-RANGE=\(videoRange)
+            \(URLs.customDashPrefix)\(spec.videoInfoIndex)?codec=\(info.codecs)&rate=\(info.frame_rate ?? framerate)&width=\(info.width ?? 0)&host=\(URL(string: spec.url)?.host ?? "none")&range=\(info.id)\(streamIndexParam)
+
+            """
+            playlist.append(content)
+        }
+        playlist.append(masterPlaylistTail)
+        playlist.append("\n#EXT-X-ENDLIST\n")
+        masterPlaylist = playlist
     }
 
     /// 与 setBilibili 选主视频流的逻辑保持一致，返回该流按 host 去重后的全部 CDN 候选。
@@ -324,7 +695,7 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
         Logger.info("cdn candidates for qn \(video.id) (\(video.bandwidth / 1000)kbps):\n\(detail)")
     }
 
-    private func getVideoPlayList(info: PlaybackInfo) async -> String {
+    private func getVideoPlayList(info: PlaybackInfo, videoInfoIndex: Int) async -> String {
         let referer = Keys.referer(for: aid, epid: epid)
         let sidxResult = await segmentInfoCache.sidx(from: info.info, preferredHost: preferredHost, referer: referer)
         let inits = info.info.segment_base.initialization.components(separatedBy: "-")
@@ -378,6 +749,12 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
         // 主音视频流保留原 Range、分段持续时间和全部 HLS 标签。
         let mediaURL = info.isIFrameOnly ? segmentURL : (mediaTransportURL(for: info.info) ?? segmentURL)
         let iframeTag = info.isIFrameOnly ? "#EXT-X-I-FRAMES-ONLY\n" : ""
+        let mapLine: String
+        if !info.isIFrameOnly && httpPort > 0 && initSegment(forKey: "\(videoInfoIndex)") != nil {
+            mapLine = "#EXT-X-MAP:URI=\"http://127.0.0.1:\(httpPort)/init/\(videoInfoIndex)\""
+        } else {
+            mapLine = "#EXT-X-MAP:URI=\"\(mediaURL)\",BYTERANGE=\"\(moovIdx + 1)@\(moovOffset)\""
+        }
         var playList = """
         #EXTM3U
         #EXT-X-VERSION:7
@@ -385,10 +762,13 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
         #EXT-X-MEDIA-SEQUENCE:1
         #EXT-X-INDEPENDENT-SEGMENTS
         #EXT-X-PLAYLIST-TYPE:VOD
-        \(iframeTag)#EXT-X-MAP:URI="\(mediaURL)",BYTERANGE="\(moovIdx + 1)@\(moovOffset)"
+        \(iframeTag)\(mapLine)
 
         """
         offset += 1
+        if segment.firstOffset > 0 {
+            offset += segment.firstOffset
+        }
         for segInfo in segment.segments {
             let segStr = """
             #EXTINF:\(Double(segInfo.duration) / Double(segment.timescale)),
@@ -419,7 +799,7 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
 
         """
 
-        masterPlaylist.append(content)
+        masterPlaylistTail.append(content)
 
         // 只有在真正添加音轨时才更新状态
         if isFirst {
@@ -442,7 +822,7 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
         #EXT-X-MEDIA:TYPE=AUDIO,DEFAULT=\(defaultStr),AUTOSELECT=YES,GROUP-ID="audio",LANGUAGE="zh",NAME="\(name)",URI="\(URLs.customPrefix)\(playlists.count)"
 
         """
-        masterPlaylist.append(content)
+        masterPlaylistTail.append(content)
 
         // 只有在真正添加音轨时才更新状态
         hasAudioInMasterListAdded = true
@@ -478,7 +858,7 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
         #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",LANGUAGE="\(lang)",NAME="\(name)",AUTOSELECT=\(defaultStr),DEFAULT=\(defaultStr),URI="\(URLs.customPrefix)\(playlists.count)"
 
         """
-        masterPlaylist.append(master)
+        masterPlaylistTail.append(master)
 
         let playList = """
         #EXTM3U
@@ -504,13 +884,15 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
                      transportMode: MediaTransportMode = .direct,
                      epid: Int? = nil,
                      forceStandardAudio: Bool = false,
-                     enableIFrameThumbnails: Bool = Settings.scrubThumbnailEnabled)
+                     enableIFrameThumbnails: Bool = Settings.scrubThumbnailEnabled,
+                     hdrStrategy: HDRPlaybackStrategy = .patchedHvc1)
     {
         playInfo = info
         self.aid = aid
         self.epid = epid
         self.preferredHost = preferredHost
         self.transportMode = transportMode
+        self.hdrStrategy = hdrStrategy
         reset()
         // reset() 会清 proxyAvailable；恢复本会话的模式（reset 后设置，避免被清掉）
         self.transportMode = transportMode
@@ -599,6 +981,9 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
         }
 
         collectCDNCandidates(from: videos.first)
+        if let primary = videos.first {
+            primaryVideoCodecSummary = "qn=\(primary.id) \(primary.width ?? 0)x\(primary.height ?? 0) \(primary.codecs) fps=\(primary.frame_rate ?? "-") \(primary.bandwidth / 1000)kbps"
+        }
 
         // 每条视频流在播放列表中只添加 1 次（优先匹配 preferredHost），避免重复条目干扰 AVPlayer ABR；
         // CDN 候选测速与故障切换仍由 collectCDNCandidates 和 SidxDownloader 负责。
@@ -648,20 +1033,13 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
         }
 
         if hasSubtitle || transportMode != .direct {
-            // 只使用当前实例的 Server，不为媒体另建监听器；限制 loopback，动态端口。
-            httpServer.listenAddressIPv4 = "127.0.0.1"
-            do {
-                try httpServer.start(0, forceIPv4: true)
-                bindHttpServer()
-                httpPort = (try? httpServer.port()) ?? 0
-                // 注册当前会话的媒体流及其 CDN 候选（播放列表生成时用本地 URL）。
+            if ensureHttpServerStarted() {
                 if transportMode != .direct, httpPort > 0 {
                     registerProxyMedia(aid: aid)
                     proxyAvailable = true
                 }
-            } catch {
-                // 监听器启动失败则保持原来的直连模式
-                Logger.warn("media proxy http server failed, fallback direct: \(error)")
+            } else {
+                Logger.warn("media proxy http server failed, fallback direct")
                 proxyAvailable = false
             }
         }
@@ -693,14 +1071,58 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
                 #EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=\(Self.peakBandwidth(forAverage: iframeVideo.bandwidth)),CODECS="\(iframeVideo.codecs)",RESOLUTION=\(width)x\(height),URI="\(URLs.customDashPrefix)\(videoInfo.count)?iframe=1"
 
                 """
-                masterPlaylist.append(media)
+                masterPlaylistTail.append(media)
                 videoInfo.append(PlaybackInfo(info: iframeVideo, url: url, duration: info.dash.duration, isVideo: false, isIFrameOnly: true))
             }
         }
 
-        masterPlaylist.append("\n#EXT-X-ENDLIST\n")
+        rebuildMasterPlaylist()
 
         Logger.debug("masterPlaylist: \(masterPlaylist)")
+    }
+
+    func prepareHDRInitSegmentsIfNeeded() async {
+        guard isHDR, hdrStrategy == .patchedHvc1 else { return }
+        let specs = videoStreamSpecs
+        let host = preferredHost
+        let referer = Keys.referer(for: aid, epid: epid)
+        var updates = [(specIdx: Int, videoInfoIndex: Int, patchedData: Data?, detectedTransfer: Int?, diagnostic: String)]()
+        for (specIdx, spec) in specs.enumerated() where spec.isHDR10 || spec.isDolby {
+            guard !Task.isCancelled else { return }
+            let initRange = spec.info.segment_base.initialization
+            guard let rawInit = await SidxDownloader.downloadRawRange(
+                urls: spec.info.playableURLs,
+                range: initRange,
+                preferredHost: host,
+                referer: referer
+            ) else {
+                updates.append((specIdx, spec.videoInfoIndex, nil, nil, "init=dl-fail"))
+                continue
+            }
+            let result = MP4InitPatcher.inspectAndPatch(data: rawInit, allowPatchHev1ToHvc1: spec.isHDR10)
+            updates.append((specIdx, spec.videoInfoIndex, result.patchedToHvc1 ? result.patchedData : nil, result.transferCharacteristics, result.summary))
+        }
+        guard !Task.isCancelled, !updates.isEmpty else { return }
+        var diagnostics = [String]()
+        for item in updates {
+            diagnostics.append(item.diagnostic)
+            if item.specIdx < videoStreamSpecs.count {
+                videoStreamSpecs[item.specIdx].detectedTransfer = item.detectedTransfer
+            }
+            if let patched = item.patchedData, ensureHttpServerStarted() {
+                storeInitSegment(patched, forKey: "\(item.videoInfoIndex)")
+                if item.specIdx < videoStreamSpecs.count {
+                    videoStreamSpecs[item.specIdx].patchedToHvc1 = true
+                }
+            }
+        }
+        if !diagnostics.isEmpty {
+            let summary = diagnostics.joined(separator: "; ")
+            setHDRInitDiagnostic(summary)
+            Logger.info("[hdr] init inspection: \(summary)")
+        }
+        rebuildMasterPlaylist()
+        Logger.debug("rebuilt masterPlaylist after hdr init patch: \(masterPlaylist)")
     }
 
     func prewarmPrimaryVideoIndex() async {
@@ -789,7 +1211,7 @@ private extension BilibiliVideoResourceLoaderDelegate {
         if urlStr.hasPrefix(URLs.customDashPrefix), let index = Int(customUrl.lastPathComponent) {
             let info = videoInfo[index]
             Task {
-                report(loadingRequest, content: await getVideoPlayList(info: info))
+                report(loadingRequest, content: await getVideoPlayList(info: info, videoInfoIndex: index))
             }
         }
         if urlStr.hasPrefix(URLs.customSubtitlePrefix) {
@@ -830,11 +1252,69 @@ private extension BilibiliVideoResourceLoaderDelegate {
             }
             return HttpResponse.notFound()
         }
+        httpServer["/init/:id"] = { [weak self] req in
+            guard let self else { return HttpResponse.internalServerError(nil) }
+            return self.handleInitSegmentRequest(req)
+        }
         // 只接受当前播放会话媒体标识的 /media/:id，不接受请求直接指定外部 URL，
         // 不将带签名的真实 CDN URL 编码到本地路径中。
         httpServer["/media/:id"] = { [weak self] req in
             guard let self else { return HttpResponse.internalServerError(nil) }
             return self.handleMediaProxyRequest(req)
+        }
+    }
+
+    private func handleInitSegmentRequest(_ req: HttpRequest) -> HttpResponse {
+        guard let id = req.params[":id"], !id.isEmpty,
+              let data = initSegment(forKey: id)
+        else {
+            return HttpResponse.notFound()
+        }
+        let total = Int64(data.count)
+        let method = req.method.uppercased()
+        if method == "HEAD" {
+            let headers = MediaRangeResponseHeaders.head(totalLength: total)
+            return HttpResponse.raw(200, "OK", headers, nil)
+        }
+        guard method == "GET" else {
+            return HttpResponse.badRequest(nil)
+        }
+        let rangeHeader = req.headers["range"]
+        let parsed = MediaRangeParsing.parse(header: rangeHeader, fileLength: total)
+        switch parsed {
+        case .missing:
+            let headers = [
+                "Content-Length": "\(data.count)",
+                "Accept-Ranges": "bytes",
+                "Content-Type": "video/mp4",
+            ]
+            return HttpResponse.raw(200, "OK", headers) { writer in
+                try writer.write(data)
+            }
+        case let .single(range):
+            let base = data.startIndex
+            let slice = Data(data[(base + Int(range.start))..<(base + Int(range.end) + 1)])
+            let headers = MediaRangeResponseHeaders.partialContent(range: range, totalLength: total)
+            return HttpResponse.raw(206, "Partial Content", headers) { writer in
+                try writer.write(slice)
+            }
+        case .multiUnsupported, .unsatisfiable:
+            let headers = MediaRangeResponseHeaders.rangeNotSatisfiable(totalLength: total)
+            return HttpResponse.raw(416, "Range Not Satisfiable", headers, nil)
+        case .openEnded, .suffix:
+            let normalized = MediaRangeParsing.normalizeUnbounded(parsed, fileLength: total)
+            if case let .single(range) = normalized {
+                let base = data.startIndex
+                let slice = Data(data[(base + Int(range.start))..<(base + Int(range.end) + 1)])
+                let headers = MediaRangeResponseHeaders.partialContent(range: range, totalLength: total)
+                return HttpResponse.raw(206, "Partial Content", headers) { writer in
+                    try writer.write(slice)
+                }
+            }
+            let headers = MediaRangeResponseHeaders.rangeNotSatisfiable(totalLength: total)
+            return HttpResponse.raw(416, "Range Not Satisfiable", headers, nil)
+        case .invalid:
+            return HttpResponse.badRequest(nil)
         }
     }
 
@@ -1144,7 +1624,7 @@ extension VideoPlayURLInfo.DashInfo.DashMediaInfo {
     }
 
     var isHevc: Bool {
-        return codecs.starts(with: "hev") || codecs.starts(with: "hvc") || codecs.starts(with: "dvh1")
+        return codecs.starts(with: "hev") || codecs.starts(with: "hvc") || codecs.starts(with: "dvh1") || codecs.starts(with: "dvhe")
     }
 }
 
@@ -1246,6 +1726,37 @@ actor SidxDownloader {
             }
             cache[oldest] = nil
         }
+    }
+
+    static func downloadRawRange(urls: [String],
+                                 range: String,
+                                 preferredHost: String? = nil,
+                                 referer: String = "https://www.bilibili.com/") async -> Data?
+    {
+        var ordered = urls
+        if let preferredHost,
+           let idx = ordered.firstIndex(where: { URLComponents(string: $0)?.host == preferredHost })
+        {
+            ordered.insert(ordered.remove(at: idx), at: 0)
+        }
+        for url in ordered.prefix(3) {
+            guard !Task.isCancelled else { return nil }
+            let host = URLComponents(string: url)?.host ?? url
+            let response = await Self.session.request(url,
+                                                      headers: ["Range": "bytes=\(range)",
+                                                                "Referer": referer])
+                .serializingData().response
+            let statusCode = response.response?.statusCode ?? 0
+            if case let .success(data) = response.result,
+               !Task.isCancelled,
+               (200...299).contains(statusCode),
+               !data.isEmpty
+            {
+                return data
+            }
+            Logger.warn("[hdr] init range download failed (status=\(statusCode)) on \(host), try next url")
+        }
+        return nil
     }
 
     private func downloadSidx(info: VideoPlayURLInfo.DashInfo.DashMediaInfo, preferredHost: String? = nil, referer: String = "https://www.bilibili.com/") async -> SidxResult? {

@@ -28,7 +28,8 @@ enum PlayerMediaFactory {
                         transportMode: MediaTransportMode = .direct,
                         epid: Int? = nil,
                         forceStandardAudio: Bool = false,
-                        enableIFrameThumbnails: Bool = Settings.scrubThumbnailEnabled) async throws -> PreparedPlayerMedia
+                        enableIFrameThumbnails: Bool = Settings.scrubThumbnailEnabled,
+                        hdrStrategy: HDRPlaybackStrategy = .patchedHvc1) async throws -> PreparedPlayerMedia
     {
         let playURL = URL(string: BilibiliVideoResourceLoaderDelegate.URLs.play)!
         let headers: [String: String] = [
@@ -46,22 +47,44 @@ enum PlayerMediaFactory {
                              transportMode: transportMode,
                              epid: epid,
                              forceStandardAudio: forceStandardAudio,
-                             enableIFrameThumbnails: enableIFrameThumbnails)
-        asset.resourceLoader.setDelegate(delegate, queue: DispatchQueue(label: "loader.\(aid).\(UUID().uuidString)"))
-        try Task.checkCancellation()
-        try await withTaskCancellationHandler {
-            async let playableTask = asset.load(.isPlayable)
-            async let prewarmTask: Void = delegate.prewarmPrimaryVideoIndex()
-            let playable = try await playableTask
+                             enableIFrameThumbnails: enableIFrameThumbnails,
+                             hdrStrategy: hdrStrategy)
+        if delegate.isHDR && hdrStrategy == .patchedHvc1 {
             try Task.checkCancellation()
-            guard playable else {
+            try await withTaskCancellationHandler {
+                async let initTask: Void = delegate.prepareHDRInitSegmentsIfNeeded()
+                async let prewarmTask: Void = delegate.prewarmPrimaryVideoIndex()
+                await initTask
+                try Task.checkCancellation()
+                asset.resourceLoader.setDelegate(delegate, queue: DispatchQueue(label: "loader.\(aid).\(UUID().uuidString)"))
+                let playable = try await asset.load(.isPlayable)
+                try Task.checkCancellation()
+                guard playable else {
+                    delegate.cancelPendingIndexLoads()
+                    throw "加载资源失败"
+                }
+                await prewarmTask
+                try Task.checkCancellation()
+            } onCancel: {
                 delegate.cancelPendingIndexLoads()
-                throw "加载资源失败"
             }
-            await prewarmTask
+        } else {
+            asset.resourceLoader.setDelegate(delegate, queue: DispatchQueue(label: "loader.\(aid).\(UUID().uuidString)"))
             try Task.checkCancellation()
-        } onCancel: {
-            delegate.cancelPendingIndexLoads()
+            try await withTaskCancellationHandler {
+                async let playableTask = asset.load(.isPlayable)
+                async let prewarmTask: Void = delegate.prewarmPrimaryVideoIndex()
+                let playable = try await playableTask
+                try Task.checkCancellation()
+                guard playable else {
+                    delegate.cancelPendingIndexLoads()
+                    throw "加载资源失败"
+                }
+                await prewarmTask
+                try Task.checkCancellation()
+            } onCancel: {
+                delegate.cancelPendingIndexLoads()
+            }
         }
         return PreparedPlayerMedia(asset: asset, delegate: delegate)
     }
