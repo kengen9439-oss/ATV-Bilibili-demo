@@ -159,6 +159,11 @@ class VideoPlayerViewModel {
         return try? await WebRequest.requestDetailVideo(aid: aid)
     }
 
+    private func fetchPlayerInfo(aid: Int, cid: Int, existing: PlayerInfo?) async -> PlayerInfo? {
+        if let existing { return existing }
+        return try? await WebRequest.requestPlayerInfo(aid: aid, cid: cid)
+    }
+
     private func takeInitialPlayerInfo(for playInfo: PlayInfo) -> PlayerInfo? {
         guard let initial = initialPlayerInfo.take(), !playInfo.isBangumi,
               initial.aid == playInfo.aid, initial.cid == playInfo.cid else { return nil }
@@ -196,7 +201,7 @@ class VideoPlayerViewModel {
         let cid = playInfo.cid!
         var info = takeInitialPlayerInfo(for: playInfo)
         async let detailReq = fetchVideoDetail(aid: aid, existing: existingVideoDetail)
-        async let playerInfoReq: PlayerInfo? = info == nil ? (try? await WebRequest.requestPlayerInfo(aid: aid, cid: cid)) : nil
+        async let playerInfoReq = fetchPlayerInfo(aid: aid, cid: cid, existing: info)
         let playData: VideoPlayURLInfo
         do {
             if playInfo.isBangumi {
@@ -216,7 +221,7 @@ class VideoPlayerViewModel {
                 playData = try await WebRequest.requestPlayUrl(aid: aid, cid: cid, options: playContextMode.requestOptions)
             }
         } catch let err {
-            let fallbackInfo = info ?? (await playerInfoReq)
+            let fallbackInfo = await playerInfoReq
             if case let .statusFail(code, message) = err as? RequestError {
                 throw "\(code) \(message)，可能需要大会员"
             } else if fallbackInfo?.is_upower_exclusive == true {
@@ -227,9 +232,7 @@ class VideoPlayerViewModel {
         }
 
         try Task.checkCancellation()
-        if info == nil {
-            info = await playerInfoReq
-        }
+        info = await playerInfoReq
 
         var detail = PlayerDetailData(aid: aid, cid: cid, epid: playInfo.epid,
                                       seasonId: playInfo.seasonId, subType: playInfo.subType,

@@ -93,7 +93,7 @@ actor PlayContextCache {
             try Task.checkCancellation()
             let cid = resolvedPlayInfo.cid ?? 0
             async let detailReq = mode.includeDetail ? (try? WebRequest.requestDetailVideo(aid: resolvedPlayInfo.aid)) : nil
-            async let playerInfoReq: PlayerInfo? = (try? await WebRequest.requestPlayerInfo(aid: resolvedPlayInfo.aid, cid: cid))
+            async let playerInfoReq: PlayerInfo? = try? WebRequest.requestPlayerInfo(aid: resolvedPlayInfo.aid, cid: cid)
 
             let playURLInfo: VideoPlayURLInfo
             if resolvedPlayInfo.isBangumi {

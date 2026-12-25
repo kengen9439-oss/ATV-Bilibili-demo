@@ -1240,7 +1240,7 @@ private final class RangeSessionDispatcher: NSObject, URLSessionDataDelegate, @u
         try Task.checkCancellation()
         let handle = TaskHandle()
         return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<ChunkFetchResult, Error>) in
                 let task = session.dataTask(with: request)
                 let taskId = task.taskIdentifier
                 let state = FetchState(expectedRange: expectedRange,
@@ -1248,9 +1248,7 @@ private final class RangeSessionDispatcher: NSObject, URLSessionDataDelegate, @u
                                        startDate: Date(),
                                        continuation: continuation)
                 state.task = task
-                lock.lock()
-                states[taskId] = state
-                lock.unlock()
+                registerState(state, for: taskId)
 
                 if handle.attach(taskId: taskId, dispatcher: self) {
                     task.resume()
@@ -1264,6 +1262,12 @@ private final class RangeSessionDispatcher: NSObject, URLSessionDataDelegate, @u
         } onCancel: {
             handle.cancel()
         }
+    }
+
+    private func registerState(_ state: FetchState, for taskId: Int) {
+        lock.lock()
+        states[taskId] = state
+        lock.unlock()
     }
 
     private func cancelTask(id: Int) {

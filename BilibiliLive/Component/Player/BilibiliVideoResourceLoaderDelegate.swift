@@ -1155,8 +1155,7 @@ actor SidxDownloader {
             {
                 let totalLength = response.response?
                     .value(forHTTPHeaderField: "Content-Range")
-                    .flatMap(MediaRangeParsing.parseContentRange)?
-                    .total
+                    .flatMap { MediaRangeParsing.parseContentRange($0)?.total }
                 Logger.info("sidx ok in \(elapsedMs(since: start))ms from \(host)")
                 return SidxResult(sidx: segment, url: url, indexBytes: res, totalLength: totalLength)
             }
