@@ -53,9 +53,10 @@ class BLMotionCollectionViewCell: UICollectionViewCell {
             transform = CGAffineTransformMakeScale(scaleFactor, scaleFactor)
             let scaleDiff = (bounds.size.height * scaleFactor - bounds.size.height) / 2
             transform = CGAffineTransformTranslate(transform, 0, -scaleDiff)
-            layer.shadowOffset = CGSizeMake(0, 16)
-            layer.shadowOpacity = 0.2
-            layer.shadowRadius = 18.0
+            layer.shadowColor = UIColor.black.cgColor
+            layer.shadowOffset = CGSizeMake(0, 18)
+            layer.shadowOpacity = 0.45
+            layer.shadowRadius = 24.0
         } else {
             transform = CGAffineTransformIdentity
             layer.shadowOpacity = 0

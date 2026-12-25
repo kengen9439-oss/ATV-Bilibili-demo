@@ -39,7 +39,7 @@ class LoginViewController: UIViewController {
 
     private let dividerView: UIView = {
         let view = UIView()
-        view.backgroundColor = UIColor(white: 0.3333333333, alpha: 1)
+        view.backgroundColor = BLTheme.hairlineBorder
         view.translatesAutoresizingMaskIntoConstraints = false
         return view
     }()
@@ -188,7 +188,8 @@ class LoginViewController: UIViewController {
     }
 
     private func setupUI() {
-        view.backgroundColor = .black
+        view.backgroundColor = BLTheme.canvasBase
+        BLTheme.installBackdrop(on: view)
 
         view.addSubview(leftContainerView)
         view.addSubview(dividerView)

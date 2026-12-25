@@ -161,11 +161,26 @@ class BVideoQualityPlugin: NSObject, CommonPlayerPlugin {
             )
         }
 
+        let defaultQualityActions = MediaQualityEnum.allCases.map { option in
+            UIAction(
+                title: option.desp,
+                state: option == Settings.mediaQuality ? .on : .off
+            ) { [weak self] _ in
+                Settings.mediaQuality = option
+                (self?.playerVC?.parent as? CommonPlayerViewController)?.updateMenus()
+            }
+        }
+        let defaultQualityMenu = UIMenu(
+            title: "默认画质：\(Settings.mediaQuality.desp)",
+            image: UIImage(systemName: "star.circle.fill"),
+            children: defaultQualityActions
+        )
+
         let qualityMenu = UIMenu(
             title: "画质",
             image: qualityImage,
             identifier: UIMenu.Identifier(rawValue: "quality"),
-            children: qualitySubmenus
+            children: qualitySubmenus + [defaultQualityMenu]
         )
 
         return [qualityMenu]

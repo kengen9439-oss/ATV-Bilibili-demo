@@ -16,9 +16,12 @@ class BLOverlayView: UIView {
     // 1. 渐变层
     private let gradientLayer: CAGradientLayer = {
         let layer = CAGradientLayer()
-        // 透明 -> 黑色(60%透明度)
-        layer.colors = [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.6).cgColor]
-        layer.locations = [0.0, 1.0]
+        layer.colors = [
+            UIColor.clear.cgColor,
+            UIColor.black.withAlphaComponent(0.35).cgColor,
+            UIColor.black.withAlphaComponent(0.80).cgColor,
+        ]
+        layer.locations = [0.0, 0.55, 1.0]
         return layer
     }()
 
@@ -43,8 +46,9 @@ class BLOverlayView: UIView {
     // 4. 右上角角标容器
     private let badgeContainer: UIView = {
         let view = UIView()
-        view.backgroundColor = .systemPink
+        view.backgroundColor = BLTheme.accentPink
         view.layer.cornerRadius = 12
+        view.layer.cornerCurve = .continuous
         view.layer.maskedCorners = [.layerMinXMaxYCorner]
         view.layer.masksToBounds = true
         view.isHidden = true
@@ -77,8 +81,7 @@ class BLOverlayView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         // 关键：在这里更新渐变层的 frame，确保它始终位于视图底部
-        // 假设渐变层高度为 40pt
-        let gradientHeight: CGFloat = 60
+        let gradientHeight: CGFloat = 76
         gradientLayer.frame = CGRect(
             x: 0,
             y: bounds.height - gradientHeight,
@@ -127,7 +130,7 @@ class BLOverlayView: UIView {
     // MARK: - Public API
 
     /// 设置角标
-    func setBadge(text: String?, color: UIColor = .systemPink) {
+    func setBadge(text: String?, color: UIColor = BLTheme.accentPink) {
         if let text = text, !text.isEmpty {
             badgeLabel.text = text
             badgeContainer.backgroundColor = color
@@ -177,6 +180,8 @@ class BLOverlayView: UIView {
         label.textColor = .white
         label.font = .systemFont(ofSize: fontSize)
         label.text = text
+        label.shadowColor = UIColor.black.withAlphaComponent(0.6)
+        label.shadowOffset = CGSize(width: 0, height: 1)
 
         container.addSubview(label)
 

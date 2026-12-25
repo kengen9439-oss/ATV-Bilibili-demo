@@ -125,6 +125,15 @@ class VideoDetailViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
 
+        view.backgroundColor = BLTheme.canvasBase
+        effectContainerView.effect = UIBlurEffect(style: .dark)
+        effectContainerView.contentView.backgroundColor = UIColor(hex: 0x090C14, alpha: 0.48)
+        coverImageView.layer.cornerRadius = 18
+        coverImageView.layer.cornerCurve = .continuous
+        coverImageView.clipsToBounds = true
+        coverImageView.layer.borderWidth = 1
+        coverImageView.layer.borderColor = BLTheme.hairlineBorder.cgColor
+
         pageCollectionView.register(BLTextOnlyCollectionViewCell.self, forCellWithReuseIdentifier: String(describing: BLTextOnlyCollectionViewCell.self))
         pageCollectionView.collectionViewLayout = makePageCollectionViewLayout()
         pageCollectionView.clipsToBounds = false
@@ -771,7 +780,11 @@ class RelatedVideoCell: BLMotionCollectionViewCell {
             make.top.left.right.equalToSuperview()
             make.width.equalTo(imageView.snp.height).multipliedBy(14.0 / 9)
         }
-        imageView.layer.cornerRadius = 12
+        imageView.layer.cornerRadius = 16
+        imageView.layer.cornerCurve = .continuous
+        imageView.backgroundColor = BLTheme.cardPlaceholder
+        imageView.layer.borderWidth = 1
+        imageView.layer.borderColor = BLTheme.hairlineBorder.cgColor
         imageView.clipsToBounds = true
         imageView.contentMode = .scaleAspectFill
         titleLabel.snp.makeConstraints { make in
@@ -779,6 +792,7 @@ class RelatedVideoCell: BLMotionCollectionViewCell {
             make.top.equalTo(imageView.snp.bottom).offset(6)
         }
         titleLabel.setContentHuggingPriority(.required, for: .vertical)
+        titleLabel.textColor = BLTheme.textPrimary
         titleLabel.font = UIFont.systemFont(ofSize: 28)
         titleLabel.fadeLength = 60
         stopScroll()
@@ -791,6 +805,13 @@ class RelatedVideoCell: BLMotionCollectionViewCell {
 
     override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
         super.didUpdateFocus(in: context, with: coordinator)
+        coordinator.addCoordinatedAnimations {
+            self.imageView.layer.borderWidth = self.isFocused ? 3.0 : 1.0
+            self.imageView.layer.borderColor = self.isFocused
+                ? BLTheme.accentPink.withAlphaComponent(0.9).cgColor
+                : BLTheme.hairlineBorder.cgColor
+            self.titleLabel.textColor = self.isFocused ? .white : BLTheme.textPrimary
+        }
         if isFocused {
             startScroll()
         } else {
@@ -819,7 +840,9 @@ class DetailLabel: UILabel {
         super.didUpdateFocus(in: context, with: coordinator)
         coordinator.addCoordinatedAnimations {
             if self.isFocused {
-                self.backgroundColor = .white
+                self.backgroundColor = BLTheme.accentPink.withAlphaComponent(0.28)
+                self.layer.cornerRadius = 10
+                self.clipsToBounds = true
             } else {
                 self.backgroundColor = .clear
             }
@@ -857,13 +880,16 @@ class NoteDetailView: UIControl {
 
     func setup() {
         addSubview(backgroundView)
-        backgroundView.backgroundColor = UIColor(named: "bgColor")
+        backgroundView.backgroundColor = BLTheme.glassSurface
+        backgroundView.layer.borderWidth = 1
+        backgroundView.layer.borderColor = BLTheme.hairlineBorder.cgColor
+        backgroundView.layer.shadowColor = BLTheme.accentPink.cgColor
         backgroundView.layer.shadowOffset = CGSizeMake(0, 10)
-        backgroundView.layer.shadowOpacity = 0.15
-        backgroundView.layer.shadowRadius = 16.0
+        backgroundView.layer.shadowOpacity = 0
+        backgroundView.layer.shadowRadius = 18.0
         backgroundView.layer.cornerRadius = 20
         backgroundView.layer.cornerCurve = .continuous
-        backgroundView.isHidden = !isFocused
+        backgroundView.isHidden = false
         backgroundView.snp.makeConstraints { make in
             make.top.bottom.equalToSuperview()
             make.left.equalToSuperview().offset(-20)
@@ -873,7 +899,7 @@ class NoteDetailView: UIControl {
         addSubview(label)
         label.numberOfLines = 0
         label.font = UIFont.systemFont(ofSize: 29)
-        label.textColor = UIColor(named: "titleColor")
+        label.textColor = BLTheme.textSecondary
         label.snp.makeConstraints { make in
             make.leading.trailing.equalToSuperview()
             make.top.equalToSuperview().offset(14)
@@ -883,7 +909,14 @@ class NoteDetailView: UIControl {
 
     override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
         super.didUpdateFocus(in: context, with: coordinator)
-        backgroundView.isHidden = !isFocused
+        coordinator.addCoordinatedAnimations {
+            self.backgroundView.backgroundColor = self.isFocused ? BLTheme.glassSurfaceHover : BLTheme.glassSurface
+            self.backgroundView.layer.borderColor = self.isFocused
+                ? BLTheme.accentPink.withAlphaComponent(0.75).cgColor
+                : BLTheme.hairlineBorder.cgColor
+            self.backgroundView.layer.shadowOpacity = self.isFocused ? 0.2 : 0
+            self.label.textColor = self.isFocused ? BLTheme.textPrimary : BLTheme.textSecondary
+        }
     }
 
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
@@ -919,13 +952,18 @@ class ContentDetailViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        view.backgroundColor = BLTheme.canvasBase
+        BLTheme.installBackdrop(on: view)
         view.addSubview(titleLabel)
         view.addSubview(contentTextView)
+        titleLabel.textColor = BLTheme.textPrimary
         titleLabel.font = UIFont.systemFont(ofSize: 60, weight: .semibold)
         titleLabel.snp.makeConstraints { make in
             make.top.equalToSuperview().offset(80)
             make.centerX.equalToSuperview()
         }
+        contentTextView.textColor = BLTheme.textPrimary
+        contentTextView.backgroundColor = .clear
         contentTextView.panGestureRecognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirect.rawValue)]
         contentTextView.isScrollEnabled = true
         contentTextView.isUserInteractionEnabled = true

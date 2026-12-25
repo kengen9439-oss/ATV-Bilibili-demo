@@ -33,7 +33,7 @@ enum Settings {
     @UserDefault("Settings.direatlyEnterVideo", defaultValue: false)
     static var direatlyEnterVideo: Bool
 
-    @UserDefaultCodable("Settings.mediaQuality", defaultValue: .quality_1080p)
+    @UserDefaultCodable("Settings.defaultMediaQuality", defaultValue: .quality_auto_highest)
     static var mediaQuality: MediaQualityEnum
 
     @UserDefaultCodable("Settings.mediaPlayerSpeed", defaultValue: PlaySpeed.default)
@@ -345,42 +345,67 @@ extension FeaturedDurationLimit {
 }
 
 enum MediaQualityEnum: Codable, CaseIterable {
-    case quality_1080p
-    case quality_2160p
+    case quality_auto_highest
     case quality_hdr_dolby
+    case quality_hdr
+    case quality_2160p
+    case quality_1080p
+    case quality_1080p_plus
+    case quality_1080p_std
+    case quality_720p
 }
 
 extension MediaQualityEnum {
     var desp: String {
         switch self {
-        case .quality_1080p:
-            return "1080p"
-        case .quality_2160p:
-            return "4K"
+        case .quality_auto_highest:
+            return "最高画质 (自动最高)"
         case .quality_hdr_dolby:
-            return "杜比视界"
+            return "杜比视界 / 4K HDR"
+        case .quality_hdr:
+            return "HDR 真彩"
+        case .quality_2160p:
+            return "4K 超清"
+        case .quality_1080p:
+            return "1080P 60帧"
+        case .quality_1080p_plus:
+            return "1080P 高码率"
+        case .quality_1080p_std:
+            return "1080P 高清"
+        case .quality_720p:
+            return "720P 流畅"
         }
     }
 
     var qn: Int {
         switch self {
-        case .quality_1080p:
-            return 116
-        case .quality_2160p:
-            return 120
+        case .quality_auto_highest:
+            return 127
         case .quality_hdr_dolby:
             return 126
+        case .quality_hdr:
+            return 125
+        case .quality_2160p:
+            return 120
+        case .quality_1080p:
+            return 116
+        case .quality_1080p_plus:
+            return 112
+        case .quality_1080p_std:
+            return 80
+        case .quality_720p:
+            return 64
         }
     }
 
     var fnval: Int {
         switch self {
-        case .quality_1080p:
-            return 16
+        case .quality_auto_highest, .quality_hdr_dolby, .quality_hdr:
+            return 976
         case .quality_2160p:
             return 144
-        case .quality_hdr_dolby:
-            return 976
+        case .quality_1080p, .quality_1080p_plus, .quality_1080p_std, .quality_720p:
+            return 16
         }
     }
 }

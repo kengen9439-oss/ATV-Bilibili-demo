@@ -33,7 +33,11 @@ class FeedCollectionViewCell: BLMotionCollectionViewCell {
             make.top.equalToSuperview()
             make.height.equalTo(imageView.snp.width).multipliedBy(9.0 / 16)
         }
-        imageView.layer.cornerRadius = 12
+        imageView.layer.cornerRadius = 16
+        imageView.layer.cornerCurve = .continuous
+        imageView.backgroundColor = BLTheme.cardPlaceholder
+        imageView.layer.borderWidth = 1
+        imageView.layer.borderColor = BLTheme.hairlineBorder.cgColor
         imageView.clipsToBounds = true
         imageView.contentMode = .scaleAspectFill
 
@@ -45,6 +49,7 @@ class FeedCollectionViewCell: BLMotionCollectionViewCell {
             make.top.equalTo(imageView.snp.top)
         }
         overlayView.layer.cornerRadius = imageView.layer.cornerRadius
+        overlayView.layer.cornerCurve = .continuous
         overlayView.clipsToBounds = true
 
         contentView.addSubview(infoView)
@@ -67,6 +72,9 @@ class FeedCollectionViewCell: BLMotionCollectionViewCell {
         hStackView.alignment = .top
         hStackView.spacing = 10
         avatarView.backgroundColor = .clear
+        avatarView.clipsToBounds = true
+        avatarView.layer.borderWidth = 1.5
+        avatarView.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
         avatarView.snp.makeConstraints { make in
             make.width.equalTo(avatarView.snp.height)
             make.height.equalTo(stackView.snp.height).multipliedBy(0.7)
@@ -84,12 +92,13 @@ class FeedCollectionViewCell: BLMotionCollectionViewCell {
         stackView.spacing = 6
         stackView.setContentHuggingPriority(.required, for: .vertical)
         titleLabel.holdScrolling = true
+        titleLabel.textColor = BLTheme.textPrimary
         titleLabel.setContentHuggingPriority(.required, for: .vertical)
         titleLabel.setContentCompressionResistancePriority(.required, for: .vertical)
         titleLabel.fadeLength = 60
         upLabel.setContentHuggingPriority(.required, for: .vertical)
         upLabel.setContentCompressionResistancePriority(.required, for: .vertical)
-        upLabel.textColor = UIColor(named: "titleColor")
+        upLabel.textColor = BLTheme.textSecondary
         upLabel.adjustsFontSizeToFitWidth = true
         upLabel.minimumScaleFactor = 0.1
     }
@@ -120,6 +129,13 @@ class FeedCollectionViewCell: BLMotionCollectionViewCell {
 
     override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
         super.didUpdateFocus(in: context, with: coordinator)
+        coordinator.addCoordinatedAnimations {
+            self.imageView.layer.borderWidth = self.isFocused ? 3.0 : 1.0
+            self.imageView.layer.borderColor = self.isFocused
+                ? BLTheme.accentPink.withAlphaComponent(0.9).cgColor
+                : BLTheme.hairlineBorder.cgColor
+            self.titleLabel.textColor = self.isFocused ? .white : BLTheme.textPrimary
+        }
         if isFocused {
             startScroll()
         } else {

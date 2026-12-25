@@ -29,6 +29,23 @@ class PersonalViewController: UIViewController, BLTabBarContentVCProtocol {
         return view
     }()
 
+    private let sidebarPanelView: UIVisualEffectView = {
+        let effectView = UIVisualEffectView(effect: UIBlurEffect(style: .dark))
+        effectView.contentView.backgroundColor = BLTheme.sidebarPanelFill
+        effectView.layer.cornerRadius = 28
+        effectView.layer.cornerCurve = .continuous
+        effectView.clipsToBounds = true
+        effectView.layer.borderWidth = 1
+        effectView.layer.borderColor = BLTheme.hairlineBorder.cgColor
+        return effectView
+    }()
+
+    private let headerDividerView: UIView = {
+        let view = UIView()
+        view.backgroundColor = BLTheme.hairlineBorder
+        return view
+    }()
+
     private let profileContainerView: UIView = {
         let view = UIView()
         view.translatesAutoresizingMaskIntoConstraints = false
@@ -43,15 +60,19 @@ class PersonalViewController: UIViewController, BLTabBarContentVCProtocol {
 
     private let avatarImageView: UIImageView = {
         let imageView = UIImageView()
-        imageView.contentMode = .scaleAspectFit
+        imageView.contentMode = .scaleAspectFill
         imageView.clipsToBounds = true
+        imageView.layer.borderWidth = 2.5
+        imageView.layer.borderColor = BLTheme.accentPink.withAlphaComponent(0.75).cgColor
+        imageView.backgroundColor = BLTheme.cardPlaceholder
         imageView.translatesAutoresizingMaskIntoConstraints = false
         return imageView
     }()
 
     private let usernameLabel: UILabel = {
         let label = UILabel()
-        label.font = UIFont.preferredFont(forTextStyle: .headline)
+        label.font = UIFont.systemFont(ofSize: 32, weight: .semibold)
+        label.textColor = BLTheme.textPrimary
         label.lineBreakMode = .byTruncatingTail
         label.translatesAutoresizingMaskIntoConstraints = false
         return label
@@ -59,10 +80,10 @@ class PersonalViewController: UIViewController, BLTabBarContentVCProtocol {
 
     private let leftCollectionView: UICollectionView = {
         let layout = UICollectionViewFlowLayout()
-        layout.minimumLineSpacing = 16
+        layout.minimumLineSpacing = 12
         layout.minimumInteritemSpacing = 4
-        layout.itemSize = CGSize(width: 460, height: 60)
-        layout.sectionInset = UIEdgeInsets(top: 0, left: 20, bottom: 0, right: 0)
+        layout.itemSize = CGSize(width: 380, height: 64)
+        layout.sectionInset = UIEdgeInsets(top: 16, left: 20, bottom: 24, right: 20)
         let collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
         collectionView.translatesAutoresizingMaskIntoConstraints = false
         collectionView.backgroundColor = .clear
@@ -77,7 +98,7 @@ class PersonalViewController: UIViewController, BLTabBarContentVCProtocol {
         setupUI()
         setupData()
         leftCollectionView.reloadData()
-        avatarImageView.layer.cornerRadius = 50
+        avatarImageView.layer.cornerRadius = 38
         leftCollectionView.register(BLSettingLineCollectionViewCell.self, forCellWithReuseIdentifier: "cell")
         leftCollectionView.selectItem(at: IndexPath(row: 0, section: 0), animated: false, scrollPosition: .top)
         collectionView(leftCollectionView, didSelectItemAt: IndexPath(row: 0, section: 0))
@@ -193,11 +214,14 @@ class PersonalViewController: UIViewController, BLTabBarContentVCProtocol {
     }
 
     private func setupUI() {
+        view.backgroundColor = .clear
         view.addSubview(leftContainerView)
         view.addSubview(contentView)
 
-        leftContainerView.addSubview(profileContainerView)
-        leftContainerView.addSubview(leftCollectionView)
+        leftContainerView.addSubview(sidebarPanelView)
+        sidebarPanelView.contentView.addSubview(profileContainerView)
+        sidebarPanelView.contentView.addSubview(headerDividerView)
+        sidebarPanelView.contentView.addSubview(leftCollectionView)
 
         profileContainerView.addSubview(avatarImageView)
         profileContainerView.addSubview(usernameLabel)
@@ -206,38 +230,48 @@ class PersonalViewController: UIViewController, BLTabBarContentVCProtocol {
         leftCollectionView.dataSource = self
 
         leftContainerView.snp.makeConstraints { make in
-            make.leading.equalToSuperview()
-            make.top.equalTo(view.safeAreaLayoutGuide.snp.top)
-            make.bottom.equalToSuperview()
-            make.width.equalTo(500)
+            make.leading.equalToSuperview().offset(36)
+            make.top.equalTo(view.safeAreaLayoutGuide.snp.top).offset(16)
+            make.bottom.equalToSuperview().offset(-36)
+            make.width.equalTo(420)
+        }
+
+        sidebarPanelView.snp.makeConstraints { make in
+            make.edges.equalToSuperview()
         }
 
         contentView.snp.makeConstraints { make in
-            make.leading.equalTo(leftContainerView.snp.trailing).offset(8)
+            make.leading.equalTo(leftContainerView.snp.trailing).offset(24)
             make.top.equalTo(view.safeAreaLayoutGuide.snp.top)
             make.trailing.bottom.equalToSuperview()
         }
 
         profileContainerView.snp.makeConstraints { make in
             make.leading.top.trailing.equalToSuperview()
-            make.height.equalTo(100)
+            make.height.equalTo(124)
         }
 
         avatarImageView.snp.makeConstraints { make in
-            make.leading.equalToSuperview().offset(20)
-            make.top.bottom.equalToSuperview()
-            make.width.equalTo(avatarImageView.snp.height)
+            make.leading.equalToSuperview().offset(24)
+            make.centerY.equalToSuperview()
+            make.width.height.equalTo(76)
         }
 
         usernameLabel.snp.makeConstraints { make in
-            make.leading.equalTo(avatarImageView.snp.trailing).offset(20)
+            make.leading.equalTo(avatarImageView.snp.trailing).offset(18)
             make.trailing.equalToSuperview().offset(-20)
             make.centerY.equalTo(avatarImageView.snp.centerY)
         }
 
+        headerDividerView.snp.makeConstraints { make in
+            make.top.equalTo(profileContainerView.snp.bottom)
+            make.leading.trailing.equalToSuperview().inset(24)
+            make.height.equalTo(1)
+        }
+
         leftCollectionView.snp.makeConstraints { make in
             make.leading.trailing.bottom.equalToSuperview()
-            make.top.equalTo(profileContainerView.snp.bottom).offset(40)
+            make.top.equalTo(headerDividerView.snp.bottom).offset(4)
         }
     }
 }

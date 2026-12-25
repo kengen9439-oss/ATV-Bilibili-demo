@@ -37,6 +37,9 @@ class SegmentViewController: UIViewController, BLTabBarContentVCProtocol {
         let items = categories.map { $0.title }
         segmentedControl = UISegmentedControl(items: items)
         segmentedControl.selectedSegmentIndex = 0
+        segmentedControl.selectedSegmentTintColor = BLTheme.accentPink
+        segmentedControl.setTitleTextAttributes([.foregroundColor: BLTheme.textSecondary], for: .normal)
+        segmentedControl.setTitleTextAttributes([.foregroundColor: UIColor.white], for: .selected)
         segmentedControl.addTarget(self, action: #selector(segmentChanged(_:)), for: .valueChanged)
 
         view.addSubview(segmentedControl)

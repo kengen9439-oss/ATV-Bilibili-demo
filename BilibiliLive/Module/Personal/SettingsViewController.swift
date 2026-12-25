@@ -51,17 +51,17 @@ class SettingsViewController: UIViewController {
 
     let collectionView: UICollectionView = {
         let layout = UICollectionViewCompositionalLayout { sectionIndex, environment -> NSCollectionLayoutSection? in
-            let itemSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(68))
+            let itemSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(74))
             let item = NSCollectionLayoutItem(layoutSize: itemSize)
 
-            let groupSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(68))
+            let groupSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(74))
             let group = NSCollectionLayoutGroup.vertical(layoutSize: groupSize, subitems: [item])
-            group.interItemSpacing = .fixed(10)
+            group.interItemSpacing = .fixed(12)
 
             let section = NSCollectionLayoutSection(group: group)
             let headerSize = NSCollectionLayoutSize(
                 widthDimension: .fractionalWidth(1),
-                heightDimension: .estimated(44)
+                heightDimension: .estimated(56)
             )
 
             let header = NSCollectionLayoutBoundarySupplementaryItem(
@@ -71,21 +71,25 @@ class SettingsViewController: UIViewController {
             )
             header.pinToVisibleBounds = false
             section.boundarySupplementaryItems = [header]
-            section.interGroupSpacing = 10
+            section.interGroupSpacing = 12
+            section.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 0, bottom: 24, trailing: 36)
             return section
         }
-        return UICollectionView(frame: .zero, collectionViewLayout: layout)
+        let cv = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        cv.backgroundColor = .clear
+        return cv
     }()
 
     var dataSource: UICollectionViewDiffableDataSource<SectionModel, CellModel>!
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        view.backgroundColor = .clear
         view.addSubview(collectionView)
         collectionView.remembersLastFocusedIndexPath = false
         collectionView.snp.makeConstraints { make in
             make.top.right.bottom.equalToSuperview()
-            make.left.equalToSuperview().offset(20)
+            make.left.equalToSuperview().offset(12)
         }
 
         collectionView.delegate = self
@@ -176,7 +180,7 @@ class SettingsViewController: UIViewController {
             }
 
             SectionModel(title: "音视频") {
-                Actions(title: "最高画质", message: "4k以上需要大会员",
+                Actions(title: "默认画质", message: "进入视频时自动选用该档位及以下的最高可用画质（4K/HDR/杜比需大会员）",
                         current: Settings.mediaQuality.desp,
                         options: MediaQualityEnum.allCases,
                         optionString: MediaQualityEnum.allCases.map({ $0.desp }))
@@ -370,6 +374,7 @@ extension SettingsViewController: UICollectionViewDelegate {
 
 class SettingsSwitchCell: BLMotionCollectionViewCell {
     private let titleLabel = UILabel()
+    private let badgeView = UIView()
     private let descLabel = UILabel()
 
     override init(frame: CGRect) {
@@ -385,56 +390,97 @@ class SettingsSwitchCell: BLMotionCollectionViewCell {
     func set(with model: SettingsViewController.CellModel) {
         titleLabel.text = model.title
         descLabel.text = model.desp()
+        updateColor()
         model.updateAction = { [weak self] in
             self?.descLabel.text = model.desp()
+            self?.updateColor()
         }
     }
 
     override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
-        updateColor()
+        super.didUpdateFocus(in: context, with: coordinator)
+        coordinator.addCoordinatedAnimations {
+            self.updateColor()
+        }
     }
 
     func setupView() {
+        scaleFactor = 1.02
+        contentView.layer.cornerRadius = 18
+        contentView.layer.cornerCurve = .continuous
+        contentView.layer.borderWidth = 1
+
         contentView.addSubview(titleLabel)
-        contentView.addSubview(descLabel)
-        contentView.layer.cornerRadius = 10
+        contentView.addSubview(badgeView)
+        badgeView.addSubview(descLabel)
+
+        badgeView.layer.cornerRadius = 14
+        badgeView.layer.cornerCurve = .continuous
+
+        titleLabel.font = .systemFont(ofSize: 30, weight: .medium)
+        descLabel.font = .systemFont(ofSize: 26, weight: .semibold)
 
         titleLabel.snp.makeConstraints { make in
-            make.leading.equalToSuperview().offset(20)
+            make.leading.equalToSuperview().offset(26)
             make.centerY.equalToSuperview()
-            make.trailing.lessThanOrEqualTo(descLabel.snp.leading).offset(-10)
+            make.trailing.lessThanOrEqualTo(badgeView.snp.leading).offset(-16)
+        }
+
+        badgeView.snp.makeConstraints { make in
+            make.trailing.equalToSuperview().offset(-24)
+            make.centerY.equalToSuperview()
         }
 
         descLabel.snp.makeConstraints { make in
-            make.trailing.equalToSuperview().offset(-20)
-            make.centerY.equalToSuperview()
+            make.top.bottom.equalToSuperview().inset(6)
+            make.leading.trailing.equalToSuperview().inset(16)
         }
 
+        badgeView.setContentCompressionResistancePriority(.required, for: .horizontal)
         descLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         updateColor()
     }
 
     func updateColor() {
-        if traitCollection.userInterfaceStyle == .dark {
-            if isFocused {
-                contentView.backgroundColor = UIColor.white
-                titleLabel.textColor = UIColor.black
-                descLabel.textColor = UIColor.black
+        let value = descLabel.text ?? ""
+        let isOn = value == "开"
+        let isOff = value == "关"
+
+        if isFocused {
+            contentView.backgroundColor = BLTheme.focusSurface
+            contentView.layer.borderColor = BLTheme.accentPink.withAlphaComponent(0.75).cgColor
+            titleLabel.textColor = BLTheme.textOnLight
+            if isOn {
+                badgeView.backgroundColor = BLTheme.accentPink
+                descLabel.textColor = .white
+            } else if isOff {
+                badgeView.backgroundColor = UIColor(hex: 0x0E1118, alpha: 0.10)
+                descLabel.textColor = UIColor(hex: 0x334155)
             } else {
-                contentView.backgroundColor = UIColor.clear
-                titleLabel.textColor = UIColor.white
-                descLabel.textColor = UIColor.secondaryLabel
+                badgeView.backgroundColor = BLTheme.accentPink.withAlphaComponent(0.16)
+                descLabel.textColor = BLTheme.accentPink
             }
         } else {
-            contentView.backgroundColor = isFocused ? UIColor.white : UIColor.clear
-            titleLabel.textColor = .black
-            descLabel.textColor = UIColor.secondaryLabel
+            contentView.backgroundColor = BLTheme.glassSurface
+            contentView.layer.borderColor = BLTheme.hairlineBorder.cgColor
+            titleLabel.textColor = BLTheme.textPrimary
+            if isOn {
+                badgeView.backgroundColor = BLTheme.accentPink.withAlphaComponent(0.24)
+                descLabel.textColor = BLTheme.accentPink
+            } else if isOff {
+                badgeView.backgroundColor = UIColor.white.withAlphaComponent(0.08)
+                descLabel.textColor = BLTheme.textMuted
+            } else {
+                badgeView.backgroundColor = BLTheme.accentCyan.withAlphaComponent(0.18)
+                descLabel.textColor = BLTheme.accentCyan
+            }
         }
     }
 }
 
 class SettingsHeaderView: UICollectionReusableView {
+    private let accentPill = UIView()
     let label = UILabel()
 
     override init(frame: CGRect) {
@@ -448,13 +494,26 @@ class SettingsHeaderView: UICollectionReusableView {
     }
 
     func setup() {
+        accentPill.backgroundColor = BLTheme.accentPink
+        accentPill.layer.cornerRadius = 2
+        accentPill.layer.cornerCurve = .continuous
+        addSubview(accentPill)
         addSubview(label)
-        label.font = .preferredFont(forTextStyle: .footnote)
-        label.textColor = UIColor.secondaryLabel
+
+        label.font = .systemFont(ofSize: 28, weight: .bold)
+        label.textColor = BLTheme.textPrimary
+
+        accentPill.snp.makeConstraints { make in
+            make.leading.equalToSuperview().offset(8)
+            make.centerY.equalTo(label)
+            make.width.equalTo(4)
+            make.height.equalTo(26)
+        }
+
         label.snp.makeConstraints { make in
-            make.leading.equalToSuperview().offset(20)
-            make.top.equalToSuperview().offset(20)
-            make.bottom.equalToSuperview().offset(-20)
+            make.leading.equalTo(accentPill.snp.trailing).offset(12)
+            make.top.equalToSuperview().offset(24)
+            make.bottom.equalToSuperview().offset(-10)
         }
     }
 }

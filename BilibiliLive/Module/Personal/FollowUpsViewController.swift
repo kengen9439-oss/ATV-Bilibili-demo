@@ -28,6 +28,7 @@ class FollowUpsViewController: UIViewController {
             return self?.makeGridLayoutSection()
         }
         collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        collectionView.backgroundColor = .clear
 
         collectionView.register(UpCell.self, forCellWithReuseIdentifier: "cell")
         collectionView.dataSource = self
@@ -134,7 +135,6 @@ class UpCell: BLMotionCollectionViewCell {
         nameLabel.snp.makeConstraints { make in
             make.leading.equalTo(imageView.snp.trailing).offset(20)
             make.trailing.equalToSuperview().offset(-20)
-            make.trailing.equalToSuperview()
             make.top.equalToSuperview().offset(30)
         }
 
@@ -145,15 +145,26 @@ class UpCell: BLMotionCollectionViewCell {
         }
 
         nameLabel.font = UIFont.systemFont(ofSize: 30, weight: .semibold)
+        nameLabel.textColor = BLTheme.textPrimary
         nameLabel.fadeLength = 60
         despLabel.font = UIFont.systemFont(ofSize: 20, weight: .regular)
-        despLabel.textColor = UIColor(named: "titleColor")
-        contentView.backgroundColor = UIColor(named: "bgColor")
-        contentView.layer.cornerRadius = 16
+        despLabel.textColor = BLTheme.textSecondary
+        contentView.backgroundColor = BLTheme.glassSurface
+        contentView.layer.cornerRadius = 20
+        contentView.layer.cornerCurve = .continuous
+        contentView.layer.borderWidth = 1
+        contentView.layer.borderColor = BLTheme.hairlineBorder.cgColor
     }
 
     override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
         super.didUpdateFocus(in: context, with: coordinator)
+        coordinator.addCoordinatedAnimations {
+            self.contentView.backgroundColor = self.isFocused ? BLTheme.glassSurfaceHover : BLTheme.glassSurface
+            self.contentView.layer.borderWidth = self.isFocused ? 2.5 : 1.0
+            self.contentView.layer.borderColor = self.isFocused
+                ? BLTheme.accentPink.cgColor
+                : BLTheme.hairlineBorder.cgColor
+        }
         if isFocused {
             startScroll()
         } else {

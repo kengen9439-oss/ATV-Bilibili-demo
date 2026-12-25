@@ -19,9 +19,50 @@ class BLTabBarViewController: UITabBarController, UITabBarControllerDelegate {
     override func viewDidLoad() {
         super.viewDidLoad()
         delegate = self
+        view.backgroundColor = BLTheme.canvasBase
+        BLTheme.installBackdrop(on: view)
+        configureTabBarAppearance()
         Settings.bootstrapTabBarPlacementModelIfNeeded()
         NotificationCenter.default.addObserver(self, selector: #selector(handleTabBarPagesDidChange), name: .tabBarPagesDidChange, object: nil)
         reloadTabs(animated: false)
+    }
+
+    private func configureTabBarAppearance() {
+        let appearance = UITabBarAppearance()
+        appearance.configureWithTransparentBackground()
+        appearance.backgroundEffect = UIBlurEffect(style: .dark)
+        appearance.backgroundColor = UIColor(hex: 0x0D111C, alpha: 0.65)
+        appearance.shadowColor = .clear
+
+        let normalAttrs: [NSAttributedString.Key: Any] = [
+            .foregroundColor: BLTheme.textSecondary,
+            .font: UIFont.systemFont(ofSize: 30, weight: .medium),
+        ]
+        let selectedAttrs: [NSAttributedString.Key: Any] = [
+            .foregroundColor: BLTheme.accentPink,
+            .font: UIFont.systemFont(ofSize: 30, weight: .bold),
+        ]
+        let focusedAttrs: [NSAttributedString.Key: Any] = [
+            .foregroundColor: BLTheme.textOnLight,
+            .font: UIFont.systemFont(ofSize: 30, weight: .bold),
+        ]
+
+        let itemAppearances = [
+            appearance.stackedLayoutAppearance,
+            appearance.inlineLayoutAppearance,
+            appearance.compactInlineLayoutAppearance,
+        ]
+        for item in itemAppearances {
+            item.normal.titleTextAttributes = normalAttrs
+            item.normal.iconColor = BLTheme.textSecondary
+            item.selected.titleTextAttributes = selectedAttrs
+            item.selected.iconColor = BLTheme.accentPink
+            item.focused.titleTextAttributes = focusedAttrs
+            item.focused.iconColor = BLTheme.textOnLight
+        }
+
+        tabBar.standardAppearance = appearance
+        tabBar.tintColor = BLTheme.accentPink
     }
 
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {

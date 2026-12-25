@@ -54,6 +54,9 @@ final class AccountSwitcherViewController: UIViewController {
     private func setupContainer() {
         containerView.clipsToBounds = true
         containerView.layer.cornerRadius = 36
+        containerView.layer.cornerCurve = .continuous
+        containerView.layer.borderWidth = 1
+        containerView.layer.borderColor = BLTheme.hairlineBorder.cgColor
         containerView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(containerView)
         NSLayoutConstraint.activate([
@@ -217,8 +220,9 @@ private final class AccountSwitcherCell: UICollectionViewCell {
     private func configure() {
         contentView.clipsToBounds = false
         background.translatesAutoresizingMaskIntoConstraints = false
-        background.backgroundColor = UIColor.white.withAlphaComponent(0.08)
+        background.backgroundColor = BLTheme.glassSurface
         background.layer.cornerRadius = 28
+        background.layer.cornerCurve = .continuous
         background.layer.borderWidth = 0
         contentView.addSubview(background)
 
@@ -237,7 +241,7 @@ private final class AccountSwitcherCell: UICollectionViewCell {
         badgeLabel.text = "当前使用"
         badgeLabel.font = UIFont.systemFont(ofSize: 22, weight: .semibold)
         badgeLabel.textColor = .white
-        badgeLabel.backgroundColor = UIColor.systemBlue
+        badgeLabel.backgroundColor = BLTheme.accentPink
         badgeLabel.layer.cornerRadius = 16
         badgeLabel.clipsToBounds = true
         badgeLabel.textAlignment = .center
@@ -274,7 +278,7 @@ private final class AccountSwitcherCell: UICollectionViewCell {
         let isFocused = (context.nextFocusedView == self)
         coordinator.addCoordinatedAnimations {
             self.background.layer.borderWidth = isFocused ? 4 : 0
-            self.background.layer.borderColor = isFocused ? UIColor.systemBlue.cgColor : UIColor.clear.cgColor
+            self.background.layer.borderColor = isFocused ? BLTheme.accentPink.cgColor : UIColor.clear.cgColor
             self.background.transform = isFocused ? CGAffineTransform(scaleX: 1.06, y: 1.06) : .identity
         }
     }
@@ -318,14 +322,15 @@ private final class AccountSwitcherAddCell: UICollectionViewCell {
     private func configure() {
         contentView.clipsToBounds = false
         background.translatesAutoresizingMaskIntoConstraints = false
-        background.backgroundColor = UIColor.white.withAlphaComponent(0.08)
+        background.backgroundColor = BLTheme.glassSurface
         background.layer.cornerRadius = 28
+        background.layer.cornerCurve = .continuous
         contentView.addSubview(background)
 
         iconView.translatesAutoresizingMaskIntoConstraints = false
         iconView.contentMode = .scaleAspectFit
         iconView.image = UIImage(systemName: "plus.circle.fill")
-        iconView.tintColor = .systemBlue
+        iconView.tintColor = BLTheme.accentPink
 
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.text = "添加账号"
@@ -358,7 +363,7 @@ private final class AccountSwitcherAddCell: UICollectionViewCell {
         let isFocused = (context.nextFocusedView == self)
         coordinator.addCoordinatedAnimations {
             self.background.layer.borderWidth = isFocused ? 4 : 0
-            self.background.layer.borderColor = isFocused ? UIColor.systemBlue.cgColor : UIColor.clear.cgColor
+            self.background.layer.borderColor = isFocused ? BLTheme.accentPink.cgColor : UIColor.clear.cgColor
             self.background.transform = isFocused ? CGAffineTransform(scaleX: 1.06, y: 1.06) : .identity
         }
     }

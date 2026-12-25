@@ -89,7 +89,9 @@ class TabBarCustomizationViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "选中项目后按播放键开始排序"
-        view.backgroundColor = .black
+        view.backgroundColor = BLTheme.canvasBase
+        BLTheme.installBackdrop(on: view)
+        collectionView.backgroundColor = .clear
 
         setupUI()
         reloadPlacementsFromSettings()
@@ -448,12 +450,17 @@ class TabBarTileCell: BLMotionCollectionViewCell {
 
     private func updateAppearance() {
         if isFocused {
-            contentView.backgroundColor = .white
-            titleLabel.textColor = .black
+            contentView.backgroundColor = BLTheme.focusSurface
+            contentView.layer.borderWidth = isBeingEdited ? 3.0 : 1.5
+            contentView.layer.borderColor = BLTheme.accentPink.cgColor
+            titleLabel.textColor = BLTheme.textOnLight
+            layer.shadowColor = BLTheme.accentPink.cgColor
             layer.shadowOpacity = 0.3
         } else {
-            contentView.backgroundColor = UIColor(white: 0.15, alpha: 1)
-            titleLabel.textColor = .white
+            contentView.backgroundColor = BLTheme.glassSurface
+            contentView.layer.borderWidth = isBeingEdited ? 3.0 : 1.0
+            contentView.layer.borderColor = isBeingEdited ? BLTheme.accentPink.cgColor : BLTheme.hairlineBorder.cgColor
+            titleLabel.textColor = BLTheme.textPrimary
             layer.shadowOpacity = 0
         }
     }

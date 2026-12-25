@@ -15,9 +15,15 @@ class BLTextOnlyCollectionViewCell: BLMotionCollectionViewCell {
 
     override func setup() {
         super.setup()
-        scaleFactor = 1.15
+        scaleFactor = 1.12
         contentView.addSubview(effectView)
         effectView.snp.makeConstraints { make in
+            make.edges.equalToSuperview()
+        }
+        selectedWhiteView.backgroundColor = BLTheme.focusSurface
+        selectedWhiteView.isHidden = !isFocused
+        effectView.contentView.addSubview(selectedWhiteView)
+        selectedWhiteView.snp.makeConstraints { make in
             make.edges.equalToSuperview()
         }
         effectView.contentView.addSubview(titleLabel)
@@ -26,16 +32,25 @@ class BLTextOnlyCollectionViewCell: BLMotionCollectionViewCell {
             make.leading.trailing.equalToSuperview().inset(20)
             make.top.bottom.lessThanOrEqualToSuperview().inset(8)
         }
-        titleLabel.textColor = .white
+        titleLabel.textColor = BLTheme.textPrimary
         titleLabel.textAlignment = .center
         titleLabel.numberOfLines = 2
         titleLabel.font = UIFont.systemFont(ofSize: 26, weight: .medium)
         effectView.layer.cornerRadius = 16
+        effectView.layer.cornerCurve = .continuous
+        effectView.layer.borderWidth = 1
+        effectView.layer.borderColor = BLTheme.hairlineBorder.cgColor
         effectView.clipsToBounds = true
     }
 
     override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
         super.didUpdateFocus(in: context, with: coordinator)
-        selectedWhiteView.isHidden = !isFocused
+        coordinator.addCoordinatedAnimations {
+            self.selectedWhiteView.isHidden = !self.isFocused
+            self.titleLabel.textColor = self.isFocused ? BLTheme.textOnLight : BLTheme.textPrimary
+            self.effectView.layer.borderColor = self.isFocused
+                ? BLTheme.accentPink.withAlphaComponent(0.85).cgColor
+                : BLTheme.hairlineBorder.cgColor
+        }
     }
 }
