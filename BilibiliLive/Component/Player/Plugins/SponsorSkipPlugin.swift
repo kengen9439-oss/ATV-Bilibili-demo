@@ -56,7 +56,8 @@ class SponsorSkipPlugin: NSObject, CommonPlayerPlugin {
             }
 
             let skipAction = { [weak player, weak self] in
-                player?.seek(to: CMTime(seconds: Double(clip.end), preferredTimescale: 1), toleranceBefore: .zero, toleranceAfter: .zero)
+                let tolerance = CMTime(seconds: 1, preferredTimescale: 1)
+                player?.seek(to: CMTime(seconds: Double(clip.end), preferredTimescale: 1), toleranceBefore: tolerance, toleranceAfter: tolerance)
                 self?.playerVC?.contextualActions = []
             }
 
@@ -98,7 +99,7 @@ class SponsorSkipPlugin: NSObject, CommonPlayerPlugin {
     }
 
     func playerWillStart(player: AVPlayer) {
-        if !clipInfos.isEmpty {
+        if !set, !clipInfos.isEmpty {
             set = true
             sendClipToPlayer(player: player)
         }
@@ -109,5 +110,6 @@ class SponsorSkipPlugin: NSObject, CommonPlayerPlugin {
             player.removeTimeObserver(observer)
         }
         observers.removeAll()
+        set = false
     }
 }

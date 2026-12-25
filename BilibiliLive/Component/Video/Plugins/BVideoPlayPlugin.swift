@@ -22,6 +22,8 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
     private let preferredForwardBufferDuration: TimeInterval
     private var currentQualityId: Int?
     private var currentPlaybackTime: Double = 0
+    /// 首次起播若有历史续播位置，先门控 autoPlayWhenReady，待 seek 完成后再正式开播，避免白下/闪播 0:00 片头
+    private var pendingInitialSeekPos: Int?
     // 记录最近一次实际用于加载的 maxQuality/streamIndex，host 切换时原样复用，
     // 不去动用户当前的画质模式（自动多档 fallback 还是手动锁定某一档）
     private var lastMaxQuality: Int?
@@ -97,6 +99,9 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         self.mediaWarmupManager = mediaWarmupManager
         self.preferredForwardBufferDuration = preferredForwardBufferDuration
         currentQualityId = playData.videoPlayURLInfo.quality
+        if let startPos = detailData.playerStartPos, startPos > 0 {
+            pendingInitialSeekPos = startPos
+        }
     }
 
     deinit {
@@ -122,6 +127,8 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
     }
 
     func playerDidFail(player _: AVPlayer) {
+        pendingInitialSeekPos = nil
+        (playerVC?.parent as? CommonPlayerViewController)?.autoPlayWhenReady = true
         // 加速传输整体失败时有限恢复为直连；用户暂停时不擅自续播（由恢复路径保护）。
         guard transportMode == .accelerated else { return }
         Task { @MainActor [weak self] in
@@ -136,11 +143,23 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
     }
 
     func playerWillStart(player: AVPlayer) {
-        if let playerStartPos = playData.playerStartPos {
-            let tolerance = CMTime(seconds: 2, preferredTimescale: 1)
-            player.seek(to: CMTime(seconds: Double(playerStartPos), preferredTimescale: 1),
-                        toleranceBefore: tolerance,
-                        toleranceAfter: tolerance)
+        guard let startPos = pendingInitialSeekPos, startPos > 0 else { return }
+        pendingInitialSeekPos = nil
+        let commonVC = playerVC?.parent as? CommonPlayerViewController
+        let currentSec = player.currentTime().seconds
+        if currentSec.isFinite, abs(currentSec - Double(startPos)) <= 3 {
+            commonVC?.autoPlayWhenReady = true
+            player.play()
+            return
+        }
+        let tolerance = CMTime(seconds: 2, preferredTimescale: 1)
+        let target = CMTime(seconds: Double(startPos), preferredTimescale: 1)
+        player.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak player, weak commonVC] _ in
+            DispatchQueue.main.async {
+                commonVC?.autoPlayWhenReady = true
+                guard let player, player.currentItem != nil else { return }
+                player.play()
+            }
         }
     }
 
@@ -401,6 +420,8 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
     }
 
     func playerWillCleanUp(playerVC: AVPlayerViewController) {
+        pendingInitialSeekPos = nil
+        (playerVC.parent as? CommonPlayerViewController)?.autoPlayWhenReady = true
         invalidatePendingLoad(tearingDown: true)
     }
 
@@ -410,6 +431,9 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
                            streamIndex: Int? = nil,
                            isQualitySwitch: Bool = false)
     {
+        if isQualitySwitch {
+            pendingInitialSeekPos = nil
+        }
         acceleratedRecoveryAttempts = 0
         acceleratedWaitingSince = nil
         transportMode = Settings.multiCDNEnabled ? .accelerated : .direct
@@ -681,6 +705,13 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
 
         // 将前向缓冲降为 8s（预览 4s），显著缩短 4K 起播与拖动进度条后等待安全缓冲填满的时间。
         playerItem.preferredForwardBufferDuration = preferredForwardBufferDuration
+
+        if let startPos = pendingInitialSeekPos, startPos > 0 {
+            let tolerance = CMTime(seconds: 2, preferredTimescale: 1)
+            let target = CMTime(seconds: Double(startPos), preferredTimescale: 1)
+            playerItem.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance, completionHandler: nil)
+            (playerVC.parent as? CommonPlayerViewController)?.autoPlayWhenReady = false
+        }
 
         let player = AVPlayer(playerItem: playerItem)
         player.automaticallyWaitsToMinimizeStalling = minimizeStalling

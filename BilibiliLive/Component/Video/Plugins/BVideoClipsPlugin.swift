@@ -29,7 +29,8 @@ class BVideoClipsPlugin: NSObject, CommonPlayerPlugin {
                 [weak player, weak self] in
                 let action = {
                     clip.skipped = true
-                    player?.seek(to: CMTime(seconds: Double(clip.end), preferredTimescale: 1), toleranceBefore: .zero, toleranceAfter: .zero)
+                    let tolerance = CMTime(seconds: 1, preferredTimescale: 1)
+                    player?.seek(to: CMTime(seconds: Double(clip.end), preferredTimescale: 1), toleranceBefore: tolerance, toleranceAfter: tolerance)
                 }
                 if clip.skipped != true, Settings.autoSkip {
                     action()

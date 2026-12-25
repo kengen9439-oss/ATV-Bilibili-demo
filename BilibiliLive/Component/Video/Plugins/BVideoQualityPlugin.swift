@@ -13,6 +13,38 @@ class BVideoQualityPlugin: NSObject, CommonPlayerPlugin {
     private var isQualityLocked: Bool = false // 是否手动锁定了具体流
     private var accessLogObserver: NSObjectProtocol?
     private var onQualityChange: ((Int, Int?) -> Void)? // (qualityId, streamIndex)
+    var onActiveQualityBadgeChanged: ((String?) -> Void)?
+
+    var currentQualityBadge: String? {
+        let streams = playData.videoPlayURLInfo.dash.video
+        guard let idx = currentStreamIndex, streams.indices.contains(idx) else { return nil }
+        return Self.shortQualityBadge(for: streams[idx])
+    }
+
+    static func shortQualityBadge(for stream: VideoPlayURLInfo.DashInfo.DashMediaInfo) -> String {
+        let is4K = (stream.height ?? 0) >= 2160 || (stream.width ?? 0) >= 3800
+        switch stream.id {
+        case 126:
+            return is4K ? "4K 杜比视界" : "杜比视界"
+        case 125:
+            return is4K ? "4K HDR" : "HDR"
+        case 120:
+            return "4K"
+        case 116:
+            return "1080P 60帧"
+        case 112:
+            return "1080P+"
+        case 80:
+            return "1080P"
+        case 64:
+            return "720P"
+        default:
+            if let height = stream.height, height > 0 {
+                return "\(height)P"
+            }
+            return "Q\(stream.id)"
+        }
+    }
 
     struct QualityOption {
         let id: Int
@@ -101,6 +133,7 @@ class BVideoQualityPlugin: NSObject, CommonPlayerPlugin {
             guard let self, let player, !self.isQualityLocked else { return }
             if self.syncActiveStreamFromAccessLog(player: player) {
                 (self.playerVC?.parent as? CommonPlayerViewController)?.updateMenus()
+                self.onActiveQualityBadgeChanged?(self.currentQualityBadge)
             }
         }
     }
@@ -178,6 +211,7 @@ class BVideoQualityPlugin: NSObject, CommonPlayerPlugin {
 
         let qualityMenu = UIMenu(
             title: "画质",
+            subtitle: currentQualityBadge,
             image: qualityImage,
             identifier: UIMenu.Identifier(rawValue: "quality"),
             children: qualitySubmenus + [defaultQualityMenu]
@@ -191,6 +225,7 @@ class BVideoQualityPlugin: NSObject, CommonPlayerPlugin {
         isQualityLocked = true
         currentStreamIndex = quality.streamIndex
         (playerVC?.parent as? CommonPlayerViewController)?.updateMenus()
+        onActiveQualityBadgeChanged?(currentQualityBadge)
 
         // 触发画质切换
         onQualityChange?(quality.id, quality.streamIndex)

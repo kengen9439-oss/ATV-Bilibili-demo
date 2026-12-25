@@ -337,7 +337,18 @@ class VideoDetailViewController: UIViewController {
                 }
                 pages = info.episodes.map({ VideoPage(cid: $0.cid, page: $0.aid, epid: $0.id, from: "", part: $0.title + " " + $0.long_title) })
             }
-            let data = try await WebRequest.requestDetailVideo(aid: aid)
+            let data: VideoDetail
+            var prefetchedPlayerInfo: PlayerInfo?
+            if !isBangumi, loadPlayerInfo, cid > 0 {
+                let requestedAid = aid
+                let requestedCid = cid
+                async let detailReq = WebRequest.requestDetailVideo(aid: requestedAid)
+                async let playerInfoReq: PlayerInfo? = try? WebRequest.requestPlayerInfo(aid: requestedAid, cid: requestedCid)
+                data = try await detailReq
+                prefetchedPlayerInfo = await playerInfoReq
+            } else {
+                data = try await WebRequest.requestDetailVideo(aid: aid)
+            }
             self.data = data
 
             if let redirect = data.View.redirect_url?.lastPathComponent, redirect.starts(with: "ep"), let id = Int(redirect.dropFirst(2)), !isBangumi {
@@ -354,7 +365,12 @@ class VideoDetailViewController: UIViewController {
             if !isBangumi, loadPlayerInfo {
                 let requestedAid = aid
                 let requestedCid = cid == 0 ? data.View.cid : cid
-                let playInfo = try await WebRequest.requestPlayerInfo(aid: requestedAid, cid: requestedCid)
+                let playInfo: PlayerInfo
+                if let prefetchedPlayerInfo, requestedCid == cid {
+                    playInfo = prefetchedPlayerInfo
+                } else {
+                    playInfo = try await WebRequest.requestPlayerInfo(aid: requestedAid, cid: requestedCid)
+                }
                 initialPlayerInfo = InitialPlayerInfo(aid: requestedAid, cid: requestedCid, info: playInfo)
                 if cid == 0 {
                     cid = playInfo.last_play_cid > 0 ? playInfo.last_play_cid : data.View.cid
@@ -517,7 +533,7 @@ class VideoDetailViewController: UIViewController {
 
         recommandCollectionView.reloadData()
 
-        if !startsPlaybackImmediately, !isBangumi, aid > 0, cid > 0 {
+        if !startsPlaybackImmediately, aid > 0, cid > 0 {
             prewarmTask?.cancel()
             let prewarmInfo = PlayInfo(aid: aid, cid: cid, epid: epid, seasonId: seasonId,
                                        subType: subType, lastPlayCid: lastPlayCid,
@@ -547,8 +563,8 @@ class VideoDetailViewController: UIViewController {
                                 lastPlayCid: lastPlayCid, playTimeInSecond: playTimeInSecond, title: data?.title)
         let player = VideoPlayerViewController(playInfo: playInfo,
                                                initialPlayerInfo: initialPlayerInfo.take(),
-                                               playContextCache: !isBangumi ? detailPlayContextCache : nil,
-                                               mediaWarmupManager: !isBangumi ? detailWarmupManager : nil)
+                                               playContextCache: detailPlayContextCache,
+                                               mediaWarmupManager: detailWarmupManager)
         player.data = data
         if pages.count > 0, let index = pages.firstIndex(where: { $0.cid == cid }) {
             let seq = pages.map({ PlayInfo(aid: aid, cid: $0.cid, epid: $0.epid, seasonId: seasonId, subType: subType, title: $0.part) })
@@ -658,8 +674,8 @@ extension VideoDetailViewController: UICollectionViewDelegate {
                                     playTimeInSecond: playTimeInSecond, title: page.part)
             let player = VideoPlayerViewController(playInfo: playInfo,
                                                initialPlayerInfo: initialPlayerInfo.take(),
-                                               playContextCache: !isBangumi ? detailPlayContextCache : nil,
-                                               mediaWarmupManager: !isBangumi ? detailWarmupManager : nil)
+                                               playContextCache: detailPlayContextCache,
+                                               mediaWarmupManager: detailWarmupManager)
             player.data = isBangumi ? nil : data
 
             let seq = pages.map({ PlayInfo(aid: isBangumi ? $0.page : aid, cid: $0.cid, epid: $0.epid, seasonId: seasonId, subType: subType, title: $0.part) })
@@ -841,7 +857,7 @@ class RelatedVideoCell: BLMotionCollectionViewCell {
 
     func update(data: any DisplayData) {
         titleLabel.text = data.title
-        imageView.kf.setImage(with: data.pic, options: [.processor(DownsamplingImageProcessor(size: CGSize(width: 360, height: 202))), .cacheOriginalImage])
+        imageView.kf.setImage(with: data.pic, options: [.processor(DownsamplingImageProcessor(size: CGSize(width: 360, height: 202)))])
     }
 
     override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {

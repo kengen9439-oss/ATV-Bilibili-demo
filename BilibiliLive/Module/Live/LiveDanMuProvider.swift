@@ -21,6 +21,10 @@ class LiveDanMuProvider: DanmuProviderProtocol {
     private var token = ""
     private var danmuSet = Set<String>()
     private var danmuSetClearTimer: Timer?
+    private let throttleLock = NSLock()
+    private var throttleWindowStart: TimeInterval = 0
+    private var throttleEmittedCount = 0
+    private let maxNormalDanmuPerSecond = 24
     private let brotliDcompressor = BrotliDecompressor()
     var historyStore: LiveDanmuHistoryStore?
 
@@ -99,12 +103,22 @@ class LiveDanMuProvider: DanmuProviderProtocol {
 
 extension LiveDanMuProvider {
     private func parseData(data: Data) {
+        guard data.count >= MemoryLayout<LiveWSHeader>.size else {
+            Logger.warn("[live] malformed ws packet (too short): \(data.count)")
+            return
+        }
         let header = LiveWSHeader.decode(data: data)
-        let contentData = data.subdata(in: Int(header.headerSize)..<Int(header.size))
+        let start = Int(header.headerSize)
+        let end = Int(header.size)
+        guard start >= MemoryLayout<LiveWSHeader>.size, end >= start, end <= data.count else {
+            Logger.warn("[live] malformed ws header bounds: start=\(start) end=\(end) count=\(data.count)")
+            return
+        }
+        let contentData = data.subdata(in: start..<end)
         let operatorType = OperatorType(rawValue: header.operatorType)
         switch operatorType {
         case nil:
-            assertionFailure()
+            Logger.warn("[live] unknown operatorType: \(header.operatorType)")
         case .authReply:
             print("get authReply")
         case .heaerBeatReply:
@@ -121,7 +135,7 @@ extension LiveDanMuProvider {
             print("get", operatorType?.rawValue ?? 0)
         }
 
-        let nextData = data.dropFirst(Int(header.size))
+        let nextData = data.dropFirst(end)
         if nextData.count > header.headerSize {
             parseData(data: Data(nextData))
         }
@@ -175,6 +189,20 @@ extension LiveDanMuProvider {
         }
     }
 
+    private func allowDanmuEmission(isPinned: Bool) -> Bool {
+        if isPinned { return true }
+        let now = Date().timeIntervalSinceReferenceDate
+        throttleLock.lock()
+        defer { throttleLock.unlock() }
+        if now - throttleWindowStart >= 1.0 {
+            throttleWindowStart = now
+            throttleEmittedCount = 0
+        }
+        guard throttleEmittedCount < maxNormalDanmuPerSecond else { return false }
+        throttleEmittedCount += 1
+        return true
+    }
+
     private func sentDanmuModel(_ model: DanmakuTextCellModel) {
         if enableDanmuRemoveDup {
             if danmuSet.contains(model.text) {
@@ -182,6 +210,7 @@ extension LiveDanMuProvider {
             }
             danmuSet.insert(model.text)
         }
+        guard allowDanmuEmission(isPinned: model.type == .top) else { return }
         onSendTextModel.send(model)
     }
 }
@@ -255,7 +284,7 @@ private struct AuthPackage: Encodable {
     let key: String
 
     func encode() -> Data {
-        try! JSONEncoder().encode(self)
+        (try? JSONEncoder().encode(self)) ?? Data()
     }
 }
 

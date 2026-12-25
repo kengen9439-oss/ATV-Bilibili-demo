@@ -173,28 +173,40 @@ class VideoPlayerViewModel {
     private func fetchVideoData(for playInfo: PlayInfo) async throws -> PlayerDetailData {
         assert(playInfo.isCidVaild)
         let existingVideoDetail = videoDetail?.View.aid == playInfo.aid ? videoDetail : nil
-        if !playInfo.isBangumi, let playContextCache {
-            let cached = try await playContextCache.context(for: playInfo, mode: playContextMode)
-            let resolvedDetail = existingVideoDetail ?? cached.detail
+        if let playContextCache {
+            do {
+                let cached = try await playContextCache.context(for: playInfo, mode: playContextMode)
+                let resolvedDetail = existingVideoDetail ?? cached.detail
 
-            var detail = PlayerDetailData(aid: playInfo.aid,
-                                          cid: cached.cid,
-                                          epid: playInfo.epid,
-                                          seasonId: playInfo.seasonId,
-                                          subType: playInfo.subType,
-                                          detail: resolvedDetail,
-                                          clips: nil,
-                                          playerInfo: cached.playerInfo,
-                                          videoPlayURLInfo: cached.videoPlayURLInfo)
+                var detail = PlayerDetailData(aid: playInfo.aid,
+                                              cid: cached.cid,
+                                              epid: playInfo.epid,
+                                              seasonId: playInfo.seasonId,
+                                              subType: playInfo.subType,
+                                              detail: resolvedDetail,
+                                              clips: playInfo.isBangumi ? cached.videoPlayURLInfo.clip_info_list : nil,
+                                              playerInfo: cached.playerInfo,
+                                              videoPlayURLInfo: cached.videoPlayURLInfo)
 
-            let lastPlayCid = playInfo.lastPlayCid ?? cached.playerInfo?.last_play_cid ?? 0
-            let playTimeInSecond = playInfo.playTimeInSecond ?? cached.playerInfo?.playTimeInSecond ?? 0
-            detail.playerStartPos = resolvedPlayerStartPos(cid: cached.cid,
-                                                           duration: cached.videoPlayURLInfo.dash.duration,
-                                                           lastPlayCid: lastPlayCid,
-                                                           playTimeInSecond: playTimeInSecond,
-                                                           playInfo: playInfo)
-            return detail
+                let lastPlayCid = playInfo.lastPlayCid ?? cached.playerInfo?.last_play_cid ?? 0
+                let playTimeInSecond = playInfo.playTimeInSecond ?? cached.playerInfo?.playTimeInSecond ?? 0
+                detail.playerStartPos = resolvedPlayerStartPos(cid: cached.cid,
+                                                               duration: cached.videoPlayURLInfo.dash.duration,
+                                                               lastPlayCid: lastPlayCid,
+                                                               playTimeInSecond: playTimeInSecond,
+                                                               playInfo: playInfo)
+                return detail
+            } catch let err as RequestError {
+                if playInfo.isBangumi,
+                   Settings.areaLimitUnlock,
+                   case let .statusFail(code, _) = err,
+                   code == -404 || code == -10403
+                {
+                    // 港澳台受限番剧走下方解锁兜底链路
+                } else {
+                    throw err
+                }
+            }
         }
 
         let aid = playInfo.aid
@@ -417,7 +429,15 @@ class VideoPlayerViewModel {
                 title = page.part
                 subTitle += "·\(detail.title)"
             }
-            let infoPlugin = BVideoInfoPlugin(title: title, subTitle: subTitle, desp: detail.View.desc, pic: detail.pic, viewPoints: data.playerInfo?.view_points)
+            let infoPlugin = BVideoInfoPlugin(title: title,
+                                              subTitle: subTitle,
+                                              desp: detail.View.desc,
+                                              pic: detail.pic,
+                                              viewPoints: data.playerInfo?.view_points,
+                                              qualityBadge: qualitySelector.currentQualityBadge)
+            qualitySelector.onActiveQualityBadgeChanged = { [weak infoPlugin] badge in
+                infoPlugin?.updateQualityBadge(badge)
+            }
             plugins.append(infoPlugin)
             Logger.debug("updateInfoPlugin: title: \(title) subTitle: \(subTitle)")
         }

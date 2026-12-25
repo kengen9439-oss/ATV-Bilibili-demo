@@ -5,6 +5,7 @@
 //  Created by whw on 2022/10/19.
 //
 
+import Kingfisher
 import UIKit
 
 class SettingsViewController: UIViewController {
@@ -81,6 +82,8 @@ class SettingsViewController: UIViewController {
     }()
 
     var dataSource: UICollectionViewDiffableDataSource<SectionModel, CellModel>!
+    private var imageCacheSizeText = "计算中..."
+    private weak var clearCacheCellModel: CellModel?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -98,6 +101,23 @@ class SettingsViewController: UIViewController {
 
         configureDataSource()
         setupData()
+        refreshImageCacheSize()
+    }
+
+    private func refreshImageCacheSize() {
+        ImageCache.default.calculateDiskStorageSize { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch result {
+                case let .success(bytes):
+                    let mb = Double(bytes) / 1024.0 / 1024.0
+                    self.imageCacheSizeText = String(format: "%.1f MB", mb)
+                case .failure:
+                    self.imageCacheSizeText = "未知"
+                }
+                self.clearCacheCellModel?.updateAction?()
+            }
+        }
     }
 
     private func configureDataSource() {
@@ -116,6 +136,19 @@ class SettingsViewController: UIViewController {
     }
 
     private func setupData() {
+        weak var weakSelf = self
+        let cacheModel = CellModel(title: "清理图片缓存", desp: weakSelf?.imageCacheSizeText ?? "计算中...") { [weak self] update in
+            guard let self else { return }
+            ImageCache.default.clearMemoryCache()
+            ImageCache.default.clearDiskCache { [weak self] in
+                DispatchQueue.main.async {
+                    self?.imageCacheSizeText = "已清理 (0 MB)"
+                    update()
+                }
+            }
+        }
+        clearCacheCellModel = cacheModel
+
         createSnapshot {
             SectionModel(title: "通用") {
                 Toggle(title: "启用投屏", setting: Settings.enableDLNA, onChange: Settings.enableDLNA.toggle()) {
@@ -124,6 +157,8 @@ class SettingsViewController: UIViewController {
                 }
 
                 Toggle(title: "热门个性化推荐", setting: Settings.requestHotWithoutCookie, onChange: Settings.requestHotWithoutCookie.toggle())
+
+                cacheModel
             }
 
             SectionModel(title: "界面") {

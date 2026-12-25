@@ -100,13 +100,13 @@ public class NVASession: Hashable, Equatable {
         }
 
         frame.actionLength = try socket.read()
-        frame.action = try String(bytes: socket.read(length: Int(frame.actionLength)), encoding: .utf8)!
+        frame.action = try String(bytes: socket.read(length: Int(frame.actionLength)), encoding: .utf8) ?? ""
 
         if frame.paramCount == 3 {
             let p3L = try socket.read(length: 4)
             let part3Length = Data(p3L).reversed().withUnsafeBytes({ $0.load(as: UInt32.self) })
             frame.bodyLength = part3Length
-            frame.body = try String(bytes: socket.read(length: Int(frame.bodyLength)), encoding: .utf8)!
+            frame.body = try String(bytes: socket.read(length: Int(frame.bodyLength)), encoding: .utf8) ?? ""
         }
 
         return frame
@@ -119,7 +119,7 @@ public class NVASession: Hashable, Equatable {
     }
 
     func sendReply(content: [String: Any]) {
-        let str = try! JSON(content).rawData()
+        guard let str = try? JSON(content).rawData() else { return }
         let length = UInt32(str.count)
         var arr: [UInt8] = [0xc0, 0x01]
         currentVersion += 1
@@ -138,7 +138,7 @@ public class NVASession: Hashable, Equatable {
     }
 
     func sendCommand(action: String, content: [String: Any]) {
-        let str = try! JSON(content).rawData()
+        guard let str = try? JSON(content).rawData() else { return }
         let length = UInt32(str.count)
         var arr = Data([0xe0, 0x03])
         currentVersion += 1

@@ -172,7 +172,7 @@ class ReplyDetailViewController: UIViewController {
             collectionView.snp.makeConstraints { make in
                 make.leading.trailing.equalToSuperview()
                 make.top.equalTo(self.buttonStackView.snp.bottom).offset(60)
-                make.height.width.equalTo(360)
+                make.height.equalTo(360)
                 make.bottom.equalToSuperview()
             }
 

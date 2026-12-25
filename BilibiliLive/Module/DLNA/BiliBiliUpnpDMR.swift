@@ -33,18 +33,19 @@ class BiliBiliUpnpDMR: NSObject {
     private var boardcastTimer: Timer?
 
     private lazy var serverInfo: String = {
-        let file = Bundle.main.url(forResource: "DLNAInfo", withExtension: "xml")!
-        return try! String(contentsOf: file).replacingOccurrences(of: "{{UUID}}", with: bUuid)
+        let content = Bundle.main.url(forResource: "DLNAInfo", withExtension: "xml")
+            .flatMap { try? String(contentsOf: $0) } ?? ""
+        return content.replacingOccurrences(of: "{{UUID}}", with: bUuid)
     }()
 
     private lazy var nirvanaControl: String = {
-        let file = Bundle.main.url(forResource: "NirvanaControl", withExtension: "xml")!
-        return try! String(contentsOf: file)
+        Bundle.main.url(forResource: "NirvanaControl", withExtension: "xml")
+            .flatMap { try? String(contentsOf: $0) } ?? ""
     }()
 
     private lazy var avTransportScpd: String = {
-        let file = Bundle.main.url(forResource: "AvTransportScpd", withExtension: "xml")!
-        return try! String(contentsOf: file)
+        Bundle.main.url(forResource: "AvTransportScpd", withExtension: "xml")
+            .flatMap { try? String(contentsOf: $0) } ?? ""
     }()
 
     private lazy var bUuid: String = {

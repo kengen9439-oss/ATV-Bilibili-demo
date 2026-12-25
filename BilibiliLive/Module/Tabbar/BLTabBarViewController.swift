@@ -80,6 +80,10 @@ class BLTabBarViewController: UITabBarController, UITabBarControllerDelegate {
         reloadTabs(animated: false)
     }
 
+    func tabBarController(_ tabBarController: UITabBarController, didSelect viewController: UIViewController) {
+        BLTheme.updateBackdropTint(nil, on: view)
+    }
+
     private func reloadTabs(animated: Bool) {
         let previousPage = selectedViewController?.tabBarItem.accessibilityIdentifier
         let pages = Settings.tabBarPages

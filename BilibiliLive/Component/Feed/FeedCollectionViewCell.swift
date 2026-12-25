@@ -114,7 +114,7 @@ class FeedCollectionViewCell: BLMotionCollectionViewCell {
             if pic.scheme == nil {
                 pic = URL(string: "http:\(pic.absoluteString)")!
             }
-            imageView.kf.setImage(with: pic, options: [.processor(DownsamplingImageProcessor(size: CGSize(width: 360, height: 202))), .cacheOriginalImage])
+            imageView.kf.setImage(with: pic, options: [.processor(DownsamplingImageProcessor(size: CGSize(width: 360, height: 202)))])
         }
         if let avatar = data.avatar(size: 240) {
             avatarView.isHidden = false
@@ -135,6 +135,7 @@ class FeedCollectionViewCell: BLMotionCollectionViewCell {
             self.titleLabel.textColor = self.isFocused ? .white : BLTheme.textPrimary
         }
         if isFocused {
+            BLTheme.updateBackdropTint(imageView.image?.averageAmbientTint(), on: self)
             startScroll()
         } else {
             stopScroll()

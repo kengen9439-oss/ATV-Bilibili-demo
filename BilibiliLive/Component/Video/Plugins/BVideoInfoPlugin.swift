@@ -14,18 +14,47 @@ class BVideoInfoPlugin: NSObject, CommonPlayerPlugin {
     let desp: String?
     let pic: URL?
     let viewPoints: [PlayerInfo.ViewPoint]?
+    private var qualityBadge: String?
+    private weak var currentPlayer: AVPlayer?
 
-    init(title: String?, subTitle: String?, desp: String?, pic: URL?, viewPoints: [PlayerInfo.ViewPoint]?) {
+    private var composedSubTitle: String? {
+        guard let badge = qualityBadge, !badge.isEmpty else { return subTitle }
+        if let subTitle, !subTitle.isEmpty {
+            return "\(subTitle) · \(badge)"
+        }
+        return badge
+    }
+
+    init(title: String?,
+         subTitle: String?,
+         desp: String?,
+         pic: URL?,
+         viewPoints: [PlayerInfo.ViewPoint]?,
+         qualityBadge: String? = nil)
+    {
         self.title = title
         self.subTitle = subTitle
         self.desp = desp
         self.pic = pic
         self.viewPoints = viewPoints
+        self.qualityBadge = qualityBadge
+    }
+
+    func updateQualityBadge(_ badge: String?) {
+        guard badge != qualityBadge else { return }
+        qualityBadge = badge
+        guard let player = currentPlayer else { return }
+        let updatedSubTitle = composedSubTitle
+        Task {
+            await AVPlayerMetaUtils.setPlayerInfo(title: title, subTitle: updatedSubTitle, desp: desp, pic: pic, player: player)
+        }
     }
 
     func playerWillStart(player: AVPlayer) {
+        currentPlayer = player
+        let initialSubTitle = composedSubTitle
         Task {
-            async let info: () = AVPlayerMetaUtils.setPlayerInfo(title: title, subTitle: subTitle, desp: desp, pic: pic, player: player)
+            async let info: () = AVPlayerMetaUtils.setPlayerInfo(title: title, subTitle: initialSubTitle, desp: desp, pic: pic, player: player)
             if let viewPoints {
                 async let vp: () = updatePlayerCharpter(viewPoints: viewPoints, player: player)
                 await vp

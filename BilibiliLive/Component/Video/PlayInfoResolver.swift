@@ -22,6 +22,9 @@ enum PlayInfoResolver {
     }
 
     private static func resolveBangumi(_ playInfo: PlayInfo) async throws -> PlayInfo {
+        if playInfo.aid > 0, playInfo.isCidVaild {
+            return playInfo
+        }
         var resolved = playInfo
         let info: BangumiInfo
         if let epid = playInfo.epid, epid > 0 {
