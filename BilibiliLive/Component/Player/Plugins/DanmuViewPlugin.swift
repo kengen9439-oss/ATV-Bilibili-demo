@@ -36,6 +36,7 @@ class DanmuViewPlugin: NSObject {
     }
 
     private let danmuProvider: DanmuProviderProtocol
+    private let timeObserverQueue = DispatchQueue(label: "com.bilibililive.danmu.time", qos: .utility)
     private var timeObserver: Any?
     private weak var currentPlayer: AVPlayer? // 保存当前 player 的弱引用
     private var cancellable = Set<AnyCancellable>()
@@ -77,14 +78,15 @@ extension DanmuViewPlugin: CommonPlayerPlugin {
         // 清理旧的 observer（如果有）
         if let timeObserver, let currentPlayer {
             currentPlayer.removeTimeObserver(timeObserver)
+            self.timeObserver = nil
         }
 
         // 保存新的 player 引用
         currentPlayer = player
 
-        // 添加新的 observer 并保存引用
-        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1, preferredTimescale: 1),
-                                                      queue: DispatchQueue.global())
+        // 添加新的 observer 并保存引用（0.2s 平滑轮询，避免 1s 齐射顿挫）
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 5),
+                                                      queue: timeObserverQueue)
         { [weak self] time in
             guard let self else { return }
             if !Defaults.shared.showDanmu { return }
@@ -103,6 +105,7 @@ extension DanmuViewPlugin: CommonPlayerPlugin {
 
     func addViewToPlayerOverlay(container: UIView) {
         container.addSubview(danMuView)
+        danMuView.isUserInteractionEnabled = false
         danMuView.makeConstraintsToBindToSuperview()
         danMuView.setNeedsLayout()
         danMuView.layoutIfNeeded()

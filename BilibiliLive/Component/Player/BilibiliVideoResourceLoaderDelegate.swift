@@ -405,26 +405,34 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
                 videos = matchingStreams
             }
         } else {
-            // 默认模式：自适应模式
-            // 使用设置中的画质限制
+            // 默认模式：使用设置中的画质限制
             let qualityLimit = Settings.mediaQuality.qn
-            videos = videos.filter { $0.id <= qualityLimit }
+            let limitedVideos = videos.filter { $0.id <= qualityLimit }
+            let pool = limitedVideos.isEmpty ? videos : limitedVideos
+            let preferAvc = Settings.preferAvc
+            let sortedPool = pool.sorted { lhs, rhs in
+                StreamMenuFormatting.isPreferredVODStream(
+                    lhsId: lhs.id, lhsCodecs: lhs.codecs, lhsBandwidth: lhs.bandwidth,
+                    rhsId: rhs.id, rhsCodecs: rhs.codecs, rhsBandwidth: rhs.bandwidth,
+                    preferAvc: preferAvc
+                )
+            }
 
-            // 保留最高画质 + 中等画质（1080P）+ 低画质（720P 及以下）作为后备
-            // 这样 AVPlayer 可以根据网络状况自动降级
-            let highestQuality = videos.map { $0.id }.max() ?? qualityLimit
-
-            // 保留最高画质的所有编码
-            let highQualityVideos = videos.filter { $0.id == highestQuality }
-
-            // 保留中等画质作为后备（1080P 及以下，但不包括最高画质）
-            let fallbackVideos = videos.filter { $0.id < highestQuality && $0.id >= 80 }
-
-            // 保留低画质作为紧急后备（720P 及以下）
-            let emergencyVideos = videos.filter { $0.id < 80 && $0.id >= 64 }
-
-            // 合并：最高画质 + 中等画质 + 低画质
-            videos = highQualityVideos + fallbackVideos + emergencyVideos
+            if Settings.lockInitialStream, let best = sortedPool.first {
+                // 起播锁定单一首选清晰度，与 BVideoQualityPlugin 初始选中一致，避免起播 ABR 频繁切流
+                videos = [best]
+            } else {
+                // 自适应模式：每档画质仅保留 1 条最优编码，避免同分辨率下在 HEVC/AVC 之间反复横跳
+                let highestQuality = sortedPool.map { $0.id }.max() ?? qualityLimit
+                var selected = [VideoPlayURLInfo.DashInfo.DashMediaInfo]()
+                var seenQualities = Set<Int>()
+                for video in sortedPool where video.id == highestQuality || video.id >= 64 {
+                    if seenQualities.insert(video.id).inserted {
+                        selected.append(video)
+                    }
+                }
+                videos = selected
+            }
         }
 
         // 按画质等级降序，同画质按编码优先级（默认 HEVC 优先，开启 Avc优先 时 AVC 优先）及码率降序排序
@@ -439,10 +447,14 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
 
         collectCDNCandidates(from: videos.first)
 
-        // 添加所有 CDN 节点的 URL，让 AVPlayer 自动选择最快的
-        // 这样可以解决单个 CDN 节点速度慢的问题
+        // 每条视频流在播放列表中只添加 1 次（优先匹配 preferredHost），避免重复条目干扰 AVPlayer ABR；
+        // CDN 候选测速与故障切换仍由 collectCDNCandidates 和 SidxDownloader 负责。
         for video in videos {
-            for url in video.playableURLs {
+            let urls = video.playableURLs
+            let chosenUrl = preferredHost.flatMap { host in
+                urls.first { URLComponents(string: $0)?.host == host }
+            } ?? urls.first
+            if let url = chosenUrl {
                 addVideoPlayBackInfo(info: video, url: url, duration: info.dash.duration)
             }
         }

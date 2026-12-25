@@ -8,14 +8,19 @@
 import UIKit
 
 class Sentinel {
+    private let lock = NSLock()
     private var value: Int32 = 0
 
     public func getValue() -> Int32 {
+        lock.lock()
+        defer { lock.unlock() }
         return value
     }
 
     public func increase() {
-        value += 1
+        lock.lock()
+        defer { lock.unlock() }
+        value &+= 1
     }
 }
 
@@ -76,6 +81,10 @@ class DanmakuAsyncLayer: CALayer {
                 return value != self.sentinel.getValue()
             }
             let size = bounds.size
+            guard size.width > 0, size.height > 0 else {
+                didDisplay?(self, false)
+                return
+            }
             let scale = contentsScale
             let opaque = isOpaque
             let backgroundColor = (opaque && self.backgroundColor != nil) ? self.backgroundColor : nil
@@ -84,7 +93,8 @@ class DanmakuAsyncLayer: CALayer {
                 let format = UIGraphicsImageRendererFormat.preferred()
                 format.opaque = opaque
                 format.scale = scale
-                let render = UIGraphicsImageRenderer(size: size)
+                format.preferredRange = .standard
+                let render = UIGraphicsImageRenderer(size: size, format: format)
                 let image = render.image { rendererContext in
                     if opaque {
                         rendererContext.cgContext.saveGState()
@@ -119,12 +129,18 @@ class DanmakuAsyncLayer: CALayer {
         } else {
             sentinel.increase()
             willDisplay?(self)
+            let size = bounds.size
+            guard size.width > 0, size.height > 0 else {
+                didDisplay?(self, false)
+                return
+            }
             let format = UIGraphicsImageRendererFormat.preferred()
             format.opaque = isOpaque
             format.scale = contentsScale
-            let render = UIGraphicsImageRenderer(size: bounds.size)
+            format.preferredRange = .standard
+            let render = UIGraphicsImageRenderer(size: size, format: format)
             let image = render.image { rendererContext in
-                displaying?(rendererContext.cgContext, bounds.size, { () -> Bool in return false })
+                displaying?(rendererContext.cgContext, size, { () -> Bool in return false })
             }
             contents = image.cgImage
             didDisplay?(self, true)

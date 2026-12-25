@@ -22,7 +22,7 @@ struct Danmu: Codable {
 
     init(dm: DanmakuElem) {
         text = dm.content
-        time = TimeInterval(dm.progress / 1000)
+        time = TimeInterval(dm.progress) / 1000.0
         mode = dm.mode
         fontSize = dm.fontsize
         color = dm.color
@@ -31,7 +31,7 @@ struct Danmu: Codable {
 
     init(upDm dm: CommandDm) {
         text = dm.content
-        time = TimeInterval(dm.progress / 1000)
+        time = TimeInterval(dm.progress) / 1000.0
         isUp = true
     }
 }
@@ -199,9 +199,10 @@ class VideoDanmuProvider: DanmuProviderProtocol {
         guard let dms = segmentDanmus[sidx] else { return }
 
         let diff = time - lastTime
-        if diff > 5 || diff < 0 {
-            danmuIdx = dms.firstIndex(where: { $0.time > time }) ?? dms.count
-            upDanmuIdx = upDanmus.firstIndex(where: { $0.time > time }) ?? upDanmus.count
+        if diff > 2.5 || diff < 0 {
+            let resyncTime = max(0, time - 0.5)
+            danmuIdx = dms.firstIndex(where: { $0.time >= resyncTime }) ?? dms.count
+            upDanmuIdx = upDanmus.firstIndex(where: { $0.time >= resyncTime }) ?? upDanmus.count
         } else if sidx == lastSegmentIdx + 1 {
             danmuIdx = 0
         }
@@ -217,11 +218,16 @@ class VideoDanmuProvider: DanmuProviderProtocol {
             onSendTextModel.send(model)
         }
 
+        let aiLevel = Settings.danmuAILevel
+        let maxDanmuPerTick = 12
+        var emittedCount = 0
         while danmuIdx < dms.count {
             let dm = dms[danmuIdx]
             guard dm.time < time else { break }
             danmuIdx += 1
-            if dm.aiLevel < Settings.danmuAILevel { continue }
+            if dm.aiLevel < aiLevel { continue }
+            guard emittedCount < maxDanmuPerTick else { continue }
+            emittedCount += 1
             let model = DanmakuTextCellModel(dm: dm)
             onShowDanmu?(model)
             onSendTextModel.send(model)

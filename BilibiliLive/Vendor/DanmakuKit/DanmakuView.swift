@@ -66,7 +66,7 @@ public enum DanmakuStatus {
 }
 
 /// The number of queues to draw the danmaku. If you want to change it, you must do so before the danmakuView is first created.
-public var DRAW_DANMAKU_QUEUE_COUNT = 16
+public var DRAW_DANMAKU_QUEUE_COUNT = 4
 
 public class DanmakuView: UIView {
     public weak var delegate: DanmakuViewDelegate?
@@ -240,8 +240,6 @@ public extension DanmakuView {
             guard !bottomTracks.isEmpty else { return }
         }
 
-        guard let cell = obtainCell(with: danmaku) else { return }
-
         let shootTrack: DanmakuTrack
         if isOverlap {
             shootTrack = findLeastNumberDanmakuTrack(for: danmaku)
@@ -252,6 +250,8 @@ public extension DanmakuView {
             }
             shootTrack = t
         }
+
+        guard let cell = obtainCell(with: danmaku) else { return }
 
         if cell.superview == nil {
             addSubview(cell)
@@ -386,8 +386,6 @@ public extension DanmakuView {
             guard enableBottomDanmaku else { return }
             guard !bottomTracks.isEmpty else { return }
         }
-        guard let cell = obtainCell(with: danmaku) else { return }
-
         let syncTrack: DanmakuTrack
         if isOverlap {
             syncTrack = findLeastNumberDanmakuTrack(for: danmaku)
@@ -398,6 +396,8 @@ public extension DanmakuView {
             }
             syncTrack = t
         }
+
+        guard let cell = obtainCell(with: danmaku) else { return }
 
         if cell.superview == nil {
             addSubview(cell)
@@ -606,9 +606,12 @@ private extension DanmakuView {
             }
             cell = cls.init(frame: frame)
             cell?.model = danmaku
+            #if !os(tvOS)
             let tap = UITapGestureRecognizer(target: self, action: #selector(danmakuDidTap(_:)))
             cell?.addGestureRecognizer(tap)
+            #endif
         } else {
+            cell?.layer.contents = nil
             cell?.frame = frame
             cell?.model = danmaku
             delegate?.danmakuView(self, dequeueReusable: cell!)
@@ -621,8 +624,12 @@ private extension DanmakuView {
         guard let cs = cell.model?.cellClass else { return }
         delegate?.danmakuView(self, didEndDisplaying: cell)
         guard var array = danmakuPool[NSStringFromClass(cs)] else { return }
-        array.append(cell)
-        danmakuPool[NSStringFromClass(cs)] = array
+        if array.count < 60 {
+            array.append(cell)
+            danmakuPool[NSStringFromClass(cs)] = array
+        } else {
+            cell.removeFromSuperview()
+        }
     }
 
     @objc
@@ -633,6 +640,6 @@ private extension DanmakuView {
 
     func createPoolIfNeed() {
         guard pool == nil else { return }
-        pool = DanmakuQueuePool(name: "com.DanmakuKit.DanmakuAsynclayer", queueCount: DRAW_DANMAKU_QUEUE_COUNT, qos: .userInteractive)
+        pool = DanmakuQueuePool(name: "com.DanmakuKit.DanmakuAsynclayer", queueCount: DRAW_DANMAKU_QUEUE_COUNT, qos: .userInitiated)
     }
 }

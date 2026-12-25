@@ -30,7 +30,9 @@ class MaskViewPugin: NSObject, CommonPlayerPlugin {
             guard let self, let maskView, !maskView.isHidden else { return }
             maskProvider.getMask(for: time, frame: maskView.frame) {
                 [weak maskView] maskLayer in
-                maskView?.layer.mask = maskLayer
+                if maskView?.layer.mask !== maskLayer {
+                    maskView?.layer.mask = maskLayer
+                }
             }
         }
     }
@@ -40,6 +42,8 @@ class MaskViewPugin: NSObject, CommonPlayerPlugin {
             player.removeTimeObserver(observer)
         }
         observer = nil
+        videoOutput = nil
+        maskView?.layer.mask = nil
     }
 
     private func setUpOutput(player: AVPlayer) {

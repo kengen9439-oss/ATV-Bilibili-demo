@@ -654,6 +654,15 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         currentPlaybackTime = safeTime
         currentQualityId = qualityId
 
+        // 关掉 readyToPlay 自动 play，避免先从 0:00 起播再跳回 currentPlaybackTime
+        let commonVC = playerVC?.parent as? CommonPlayerViewController
+        commonVC?.autoPlayWhenReady = false
+        defer {
+            DispatchQueue.main.async {
+                commonVC?.autoPlayWhenReady = true
+            }
+        }
+
         // 重新加载视频，使用新的画质
         do {
             let generation = beginLoadGeneration()

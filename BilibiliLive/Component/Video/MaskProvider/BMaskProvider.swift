@@ -15,12 +15,39 @@ import UIKit
 class BMaskProvider: MaskProvider {
     let info: PlayerInfo.MaskInfo
     let videoSize: CGSize
-    private var maskFrames = [MaskFrame]()
     private let maskFramesLock = NSLock()
-    private lazy var shapeLayer = CAShapeLayer()
+    private var rawData: Data?
+    private var segmentRanges = [SegmentRange]()
+    private var decodedSegments = [Int: [MaskFrame]]()
+    private var pendingDecodeIndices = [Int]()
+    private var isDecodingSegment = false
+    private var currentSegmentIndex = 0
 
-    private var lastTime: TimeInterval = 0
+    private var targetSize: CGSize = .zero
+    private var fittedVideoSize: CGSize = .zero
+    private var offsetX: CGFloat = 0
+    private var offsetY: CGFloat = 0
+    private var paddingPaths = [UIBezierPath]()
+
+    private lazy var shapeLayer: CAShapeLayer = {
+        let layer = CAShapeLayer()
+        layer.fillColor = UIColor.white.cgColor
+        layer.strokeColor = UIColor.white.cgColor
+        layer.backgroundColor = UIColor.clear.cgColor
+        layer.actions = [
+            "path": NSNull(),
+            "bounds": NSNull(),
+            "position": NSNull(),
+            "frame": NSNull(),
+        ]
+        return layer
+    }()
+
+    private var lastTime: TimeInterval = -1
+    private var lastAppliedPath: CGPath?
+    private var lastAppliedFrame: CGRect = .zero
     private var downloadTask: Task<Void, Never>?
+    private var decodeTask: Task<Void, Never>?
 
     init(info: PlayerInfo.MaskInfo, videoSize: CGSize) {
         self.info = info
@@ -33,155 +60,341 @@ class BMaskProvider: MaskProvider {
 
     deinit {
         downloadTask?.cancel()
+        decodeTask?.cancel()
     }
 
     private func download() async throws {
         guard let url = info.mask_url?.addSchemeIfNeed() else { return }
-        var lastTime: UInt32?
         let data = try await AF.request(url).serializingData().value
-        let header = WebMaskInfoHeader.decode(data: data.prefix(16))
-        let segments = header.segments
+        guard !Task.isCancelled, data.count >= 16 else { return }
+
+        let header = WebMaskInfoHeader.decode(data: data)
+        let segmentCount = Int(header.segments)
+        let headerTableEnd = 16 * (segmentCount + 1)
+        guard segmentCount > 0, headerTableEnd <= data.count else { return }
+
         var segmentsData = [SegmentData]()
-        var buffer = data
-        for _ in 0..<segments {
-            buffer = buffer.subdata(in: 16..<buffer.count)
-            let start = buffer[0..<4].withUnsafeBytes({ $0.load(as: UInt32.self) })
-            let end = buffer[8..<12].withUnsafeBytes({ $0.load(as: UInt32.self) })
+        segmentsData.reserveCapacity(segmentCount)
+        for i in 0..<segmentCount {
+            let entryOffset = 16 * (i + 1)
+            let start = readBigEndianUInt32(from: data, at: entryOffset)
+            let end = readBigEndianUInt32(from: data, at: entryOffset + 8)
             if start == 0 && end == 0 {
-                let time = buffer[4..<8].withUnsafeBytes({ $0.load(as: UInt32.self) }).bigEndian
-                let offset = buffer[12..<16].withUnsafeBytes({ $0.load(as: UInt32.self) }).bigEndian
+                let time = readBigEndianUInt32(from: data, at: entryOffset + 4)
+                let offset = readBigEndianUInt32(from: data, at: entryOffset + 12)
                 segmentsData.append(SegmentData(time: time, offset: offset))
             }
         }
-        buffer = buffer.subdata(in: 16..<buffer.count)
-        let num = segmentsData.count
-        var length: UInt32 = 0
+        guard !segmentsData.isEmpty else { return }
+
+        var ranges = [SegmentRange]()
+        ranges.reserveCapacity(segmentsData.count)
+        var payloadOffset = headerTableEnd
+        for i in 0..<segmentsData.count {
+            let seg = segmentsData[i]
+            let nextOffset = (i < segmentsData.count - 1) ? Int(segmentsData[i + 1].offset) : data.count
+            let segOffset = Int(seg.offset)
+            guard nextOffset > segOffset else { continue }
+            let length = nextOffset - segOffset
+            guard payloadOffset >= 0, length > 0, payloadOffset + length <= data.count else { break }
+            ranges.append(SegmentRange(time: seg.time, byteRange: payloadOffset..<(payloadOffset + length)))
+            payloadOffset += length
+        }
+        guard !ranges.isEmpty else { return }
 
         let size = await UIScreen.main.bounds.size
-        let videoSize = CGSize.aspectFit(aspectRatio: videoSize, boundingSize: size)
-        let x = (size.width - videoSize.width) / 2.0
-        let y = (size.height - videoSize.height) / 2.0
+        let fitted = CGSize.aspectFit(aspectRatio: videoSize, boundingSize: size)
+        let x = (size.width - fitted.width) / 2.0
+        let y = (size.height - fitted.height) / 2.0
 
-        var paddingPaths = [UIBezierPath]()
+        var paddings = [UIBezierPath]()
         if x > 0 {
-            paddingPaths.append(UIBezierPath(rect: CGRect(x: 0, y: 0, width: x, height: size.height)))
-            paddingPaths.append(UIBezierPath(rect: CGRect(x: size.width - x, y: 0, width: x, height: size.height)))
+            paddings.append(UIBezierPath(rect: CGRect(x: 0, y: 0, width: x, height: size.height)))
+            paddings.append(UIBezierPath(rect: CGRect(x: size.width - x, y: 0, width: x, height: size.height)))
         } else if y > 0 {
-            paddingPaths.append(UIBezierPath(rect: CGRect(x: 0, y: 0, width: size.width, height: y)))
-            paddingPaths.append(UIBezierPath(rect: CGRect(x: 0, y: size.height - y, width: size.width, height: y)))
+            paddings.append(UIBezierPath(rect: CGRect(x: 0, y: 0, width: size.width, height: y)))
+            paddings.append(UIBezierPath(rect: CGRect(x: 0, y: size.height - y, width: size.width, height: y)))
         }
 
-        for i in 0..<num {
-            if Task.isCancelled { return }
-            let seg = segmentsData[i]
-            if i < num - 1 {
-                length = segmentsData[i + 1].offset - seg.offset
-            } else {
-                length = UInt32(data.count) - seg.offset
-            }
+        maskFramesLock.lock()
+        rawData = data
+        segmentRanges = ranges
+        targetSize = size
+        fittedVideoSize = fitted
+        offsetX = x
+        offsetY = y
+        paddingPaths = paddings
+        maskFramesLock.unlock()
 
-            var buffer2 = buffer.subdata(in: 0..<Data.Index(length))
-            buffer = buffer.subdata(in: Int(length)..<buffer.count)
-            buffer2 = try! buffer2.gunzipped()
-            var segmentFrames = [MaskFrame]()
-            autoreleasepool {
-                while buffer2.count > 0 {
-                    let offset = buffer2[0..<4].withUnsafeBytes({ $0.load(as: UInt32.self) }).bigEndian
-                    let time = buffer2[8..<12].withUnsafeBytes({ $0.load(as: UInt32.self) }).bigEndian
-
-                    defer {
-                        buffer2 = buffer2.subdata(in: 12 + Int(offset)..<buffer2.count)
-                    }
-                    if time == lastTime {
-                        continue
-                    }
-                    lastTime = time
-                    let b64Data = buffer2[12..<12 + Int(offset)]
-                    var b64String = String(data: b64Data, encoding: .utf8)!.replacingOccurrences(of: "\n", with: "")
-                    b64String = String(b64String.components(separatedBy: ";base64,").last ?? b64String)
-                    let newb64Data = Data(base64Encoded: b64String)!
-                    let decodedString = String(data: newb64Data, encoding: .utf8)!
-
-                    let paths = SVGBezierPath.paths(fromSVGString: decodedString)
-
-                    let mergedPath = paths.first ?? UIBezierPath(rect: CGRect(x: 0, y: 0, width: size.width, height: size.height))
-                    for path in paths.dropFirst() {
-                        mergedPath.append(path)
-                    }
-
-                    let coordTransform = CGAffineTransform(translationX: x, y: y).scaledBy(x: videoSize.width / mergedPath.bounds.width, y: videoSize.height / mergedPath.bounds.height)
-                    let finalTransform = coordTransform.scaledBy(x: 1, y: -1).translatedBy(x: 0, y: 0 - mergedPath.bounds.height - mergedPath.bounds.origin.y)
-                    mergedPath.apply(finalTransform)
-                    paddingPaths.forEach { mergedPath.append($0) }
-                    let reversedPath = mergedPath.reversing()
-                    let cgPath = reversedPath.cgPath.copy() ?? reversedPath.cgPath
-                    segmentFrames.append(MaskFrame(time: time, path: cgPath))
-                }
-            }
-            appendMaskFrames(segmentFrames)
-
-            SVGBezierPath.resetCache()
-        }
-        // the frames are mostly already sorted, and this is just in case.
-        sortMaskFrames()
+        // 仅预解第 0 段，避免起播时一口气解压解析整条视频造成 CPU/内存尖峰
+        enqueueDecode(segmentIndex: 0, prioritize: true)
     }
 
     func getMask(for time: CMTime, frame: CGRect, onGet: (CALayer) -> Void) {
-        let time = time.seconds + 0.1
-        guard time != lastTime else { return }
-        lastTime = time
-        if time < 0 { return }
-        let path = getLatestMaskFrame(byMiliSeconds: UInt32(time * Double(1000)))
-        if path != nil {
+        let adjustedTime = time.seconds + 0.1
+        guard adjustedTime.isFinite, adjustedTime >= 0 else { return }
+        guard adjustedTime != lastTime || frame != lastAppliedFrame else { return }
+        lastTime = adjustedTime
+
+        let path = getLatestMaskFrame(byMiliSeconds: UInt32(adjustedTime * 1000.0))
+        guard let path else { return }
+        if path !== lastAppliedPath || frame != lastAppliedFrame {
+            lastAppliedPath = path
+            lastAppliedFrame = frame
             shapeLayer.path = path
-            shapeLayer.fillColor = UIColor.white.cgColor
-            shapeLayer.backgroundColor = UIColor.white.cgColor
-            shapeLayer.strokeColor = UIColor.white.cgColor
-            shapeLayer.backgroundColor = UIColor.clear.cgColor
             shapeLayer.frame = frame
             onGet(shapeLayer)
         }
     }
 
     private func getLatestMaskFrame(byMiliSeconds time: UInt32) -> CGPath? {
+        var toDecodePrimary: Int?
+        var toDecodePrefetch: Int?
+        var resultPath: CGPath?
+
         maskFramesLock.lock()
-        defer { maskFramesLock.unlock() }
-        guard !maskFrames.isEmpty else { return nil }
-        // using bisect to find the latest. The methods returns an index to the maskFrames array
-        // where every frame in the array with a smaller index will have a smaller timestamp.
-        func bisectLeft(_ target: UInt32, _ min: Int = 0, _ max: Int? = nil) -> Int {
-            // This implementation is modified from https://gist.github.com/joanromano/adc55ea8a2115e905c19d28fed14bc68
-            precondition(min >= 0, "min must be non-negative")
-            let max = max ?? maskFrames.count
-            guard min < max else { return min }
-
-            let mid = min + (max - min) / 2
-
-            if maskFrames[mid].time < target { return bisectLeft(target, mid + 1, max) }
-            else { return bisectLeft(target, min, mid) }
-        }
-        let idx = bisectLeft(time) - 1
-        // Checking for stale mask frame. We only want the data if it's within 1 seonds.
-        // This is because we are using the mask frames while they are still being generated,
-        // and if the video starts playing from the middle, we need to wait for the processing to catch up
-        if idx >= 0 && time - maskFrames[idx].time < 1000 {
-            return maskFrames[idx].path
-        } else {
+        guard !segmentRanges.isEmpty else {
+            maskFramesLock.unlock()
             return nil
         }
+
+        let activeIdx = findSegmentIndex(for: time)
+        currentSegmentIndex = activeIdx
+        evictOutsideWindow(around: activeIdx)
+
+        if decodedSegments[activeIdx] == nil {
+            toDecodePrimary = activeIdx
+        }
+        let nextIdx = activeIdx + 1
+        if nextIdx < segmentRanges.count && decodedSegments[nextIdx] == nil {
+            toDecodePrefetch = nextIdx
+        }
+
+        if let frames = decodedSegments[activeIdx], let path = findLatestFrame(in: frames, at: time) {
+            resultPath = path
+        } else if activeIdx > 0, let prevFrames = decodedSegments[activeIdx - 1] {
+            resultPath = findLatestFrame(in: prevFrames, at: time)
+        }
+        maskFramesLock.unlock()
+
+        if let toDecodePrimary {
+            enqueueDecode(segmentIndex: toDecodePrimary, prioritize: true)
+        }
+        if let toDecodePrefetch {
+            enqueueDecode(segmentIndex: toDecodePrefetch, prioritize: false)
+        }
+        return resultPath
     }
 
-    private func appendMaskFrames(_ frames: [MaskFrame]) {
-        guard !frames.isEmpty else { return }
-        maskFramesLock.lock()
-        maskFrames.append(contentsOf: frames)
-        maskFramesLock.unlock()
+    private func findSegmentIndex(for target: UInt32) -> Int {
+        var low = 0
+        var high = segmentRanges.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if segmentRanges[mid].time <= target {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        return max(0, low - 1)
     }
 
-    private func sortMaskFrames() {
+    private func findLatestFrame(in frames: [MaskFrame], at time: UInt32) -> CGPath? {
+        guard !frames.isEmpty else { return nil }
+        var low = 0
+        var high = frames.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if frames[mid].time < time {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        let idx = low - 1
+        if idx >= 0 && time >= frames[idx].time && time - frames[idx].time < 1000 {
+            return frames[idx].path
+        }
+        return nil
+    }
+
+    private func evictOutsideWindow(around center: Int) {
+        let minKeep = center - 1
+        let maxKeep = center + 1
+        let keysToRemove = decodedSegments.keys.filter { $0 < minKeep || $0 > maxKeep }
+        for key in keysToRemove {
+            decodedSegments.removeValue(forKey: key)
+        }
+    }
+
+    private func enqueueDecode(segmentIndex: Int, prioritize: Bool) {
+        var shouldStart = false
         maskFramesLock.lock()
-        maskFrames.sort(by: { $0.time < $1.time })
+        guard segmentIndex >= 0,
+              segmentIndex < segmentRanges.count,
+              decodedSegments[segmentIndex] == nil
+        else {
+            maskFramesLock.unlock()
+            return
+        }
+        if let existing = pendingDecodeIndices.firstIndex(of: segmentIndex) {
+            if prioritize && existing != 0 {
+                pendingDecodeIndices.remove(at: existing)
+                pendingDecodeIndices.insert(segmentIndex, at: 0)
+            }
+        } else {
+            if prioritize {
+                pendingDecodeIndices.insert(segmentIndex, at: 0)
+            } else {
+                pendingDecodeIndices.append(segmentIndex)
+            }
+        }
+        if !isDecodingSegment {
+            isDecodingSegment = true
+            shouldStart = true
+        }
         maskFramesLock.unlock()
+
+        if shouldStart {
+            decodeTask = Task(priority: .background) { [weak self] in
+                await self?.drainDecodeQueue()
+            }
+        }
+    }
+
+    private func drainDecodeQueue() async {
+        while !Task.isCancelled {
+            maskFramesLock.lock()
+            guard !pendingDecodeIndices.isEmpty else {
+                isDecodingSegment = false
+                maskFramesLock.unlock()
+                return
+            }
+            let nextIdx = pendingDecodeIndices.removeFirst()
+            let activeIdx = currentSegmentIndex
+            guard nextIdx >= 0,
+                  nextIdx < segmentRanges.count,
+                  decodedSegments[nextIdx] == nil,
+                  let data = rawData
+            else {
+                maskFramesLock.unlock()
+                continue
+            }
+            // 丢弃已经远离当前播放位置的过期请求
+            if nextIdx < activeIdx - 1 || nextIdx > activeIdx + 1 {
+                maskFramesLock.unlock()
+                continue
+            }
+            let range = segmentRanges[nextIdx].byteRange
+            let size = targetSize
+            let fitted = fittedVideoSize
+            let x = offsetX
+            let y = offsetY
+            let paddings = paddingPaths
+            maskFramesLock.unlock()
+
+            let frames = await decodeSegment(data: data,
+                                             byteRange: range,
+                                             targetSize: size,
+                                             fittedVideoSize: fitted,
+                                             offsetX: x,
+                                             offsetY: y,
+                                             paddingPaths: paddings)
+            if Task.isCancelled { return }
+
+            maskFramesLock.lock()
+            if nextIdx >= currentSegmentIndex - 1 && nextIdx <= currentSegmentIndex + 1 {
+                decodedSegments[nextIdx] = frames
+            }
+            evictOutsideWindow(around: currentSegmentIndex)
+            maskFramesLock.unlock()
+        }
+    }
+
+    private func decodeSegment(data: Data,
+                               byteRange: Range<Int>,
+                               targetSize: CGSize,
+                               fittedVideoSize: CGSize,
+                               offsetX: CGFloat,
+                               offsetY: CGFloat,
+                               paddingPaths: [UIBezierPath]) async -> [MaskFrame]
+    {
+        guard byteRange.lowerBound >= 0, byteRange.upperBound <= data.count else { return [] }
+        let startIdx = data.index(data.startIndex, offsetBy: byteRange.lowerBound)
+        let endIdx = data.index(data.startIndex, offsetBy: byteRange.upperBound)
+        let compressed = Data(data[startIdx..<endIdx])
+        guard let gunzipped = try? compressed.gunzipped() else { return [] }
+
+        var segmentFrames = [MaskFrame]()
+        var lastFrameTime: UInt32?
+        var cursor = 0
+        var frameCounter = 0
+
+        while cursor + 12 <= gunzipped.count {
+            if Task.isCancelled { return [] }
+            let payloadLen = Int(readBigEndianUInt32(from: gunzipped, at: cursor))
+            let time = readBigEndianUInt32(from: gunzipped, at: cursor + 8)
+            let frameStart = cursor + 12
+            let frameEnd = frameStart + payloadLen
+            guard payloadLen >= 0, frameEnd <= gunzipped.count else { break }
+            cursor = frameEnd
+
+            if time == lastFrameTime {
+                continue
+            }
+            lastFrameTime = time
+
+            autoreleasepool {
+                let sIdx = gunzipped.index(gunzipped.startIndex, offsetBy: frameStart)
+                let eIdx = gunzipped.index(gunzipped.startIndex, offsetBy: frameEnd)
+                guard let rawStr = String(data: gunzipped[sIdx..<eIdx], encoding: .utf8) else { return }
+                var b64String = rawStr.replacingOccurrences(of: "\n", with: "")
+                if let lastPart = b64String.components(separatedBy: ";base64,").last {
+                    b64String = lastPart
+                }
+                guard let newb64Data = Data(base64Encoded: b64String),
+                      let decodedString = String(data: newb64Data, encoding: .utf8)
+                else { return }
+
+                let paths = SVGBezierPath.paths(fromSVGString: decodedString)
+                let mergedPath = paths.first ?? UIBezierPath(rect: CGRect(x: 0, y: 0, width: targetSize.width, height: targetSize.height))
+                for path in paths.dropFirst() {
+                    mergedPath.append(path)
+                }
+
+                let bounds = mergedPath.bounds
+                guard bounds.width > 0, bounds.height > 0 else { return }
+                let coordTransform = CGAffineTransform(translationX: offsetX, y: offsetY)
+                    .scaledBy(x: fittedVideoSize.width / bounds.width, y: fittedVideoSize.height / bounds.height)
+                let finalTransform = coordTransform
+                    .scaledBy(x: 1, y: -1)
+                    .translatedBy(x: 0, y: -bounds.height - bounds.origin.y)
+                mergedPath.apply(finalTransform)
+                paddingPaths.forEach { mergedPath.append($0) }
+                let reversedPath = mergedPath.reversing()
+                let cgPath = reversedPath.cgPath.copy() ?? reversedPath.cgPath
+                segmentFrames.append(MaskFrame(time: time, path: cgPath))
+            }
+
+            frameCounter += 1
+            if frameCounter % 15 == 0 {
+                await Task.yield()
+            }
+        }
+
+        SVGBezierPath.resetCache()
+        segmentFrames.sort { $0.time < $1.time }
+        return segmentFrames
+    }
+
+    private func readBigEndianUInt32(from data: Data, at offset: Int) -> UInt32 {
+        let base = data.startIndex + offset
+        let b0 = UInt32(data[base]) << 24
+        let b1 = UInt32(data[base + 1]) << 16
+        let b2 = UInt32(data[base + 2]) << 8
+        let b3 = UInt32(data[base + 3])
+        return b0 | b1 | b2 | b3
     }
 
     func needVideoOutput() -> Bool {
@@ -190,7 +403,7 @@ class BMaskProvider: MaskProvider {
 
     func setVideoOutout(ouput: AVPlayerItemVideoOutput) {}
     func preferFPS() -> Int {
-        return info.fps
+        return min(max(info.fps, 1), 15)
     }
 }
 
@@ -205,22 +418,28 @@ extension BMaskProvider {
         let offset: UInt32
     }
 
-    struct WebMaskInfoHeader {
-        var tag: UInt8
-        var tag1: UInt8
-        var tag2: UInt8
-        var tag3: UInt8
+    struct SegmentRange {
+        let time: UInt32
+        let byteRange: Range<Int>
+    }
 
+    struct WebMaskInfoHeader {
         var version: UInt32
         var checkcode: UInt8
         var segments: UInt32
 
         static func decode(data: Data) -> WebMaskInfoHeader {
-            var header = (data as NSData).bytes.bindMemory(to: WebMaskInfoHeader.self, capacity: data.count).pointee
-            header.version = header.version.bigEndian
-            header.checkcode = header.checkcode.bigEndian
-            header.segments = header.segments.bigEndian
-            return header
+            let base = data.startIndex
+            let version = (UInt32(data[base + 4]) << 24)
+                | (UInt32(data[base + 5]) << 16)
+                | (UInt32(data[base + 6]) << 8)
+                | UInt32(data[base + 7])
+            let checkcode = data[base + 8]
+            let segments = (UInt32(data[base + 12]) << 24)
+                | (UInt32(data[base + 13]) << 16)
+                | (UInt32(data[base + 14]) << 8)
+                | UInt32(data[base + 15])
+            return WebMaskInfoHeader(version: version, checkcode: checkcode, segments: segments)
         }
     }
 }

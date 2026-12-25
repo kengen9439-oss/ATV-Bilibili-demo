@@ -24,17 +24,23 @@ class DanmakuTextCell: DanmakuCell {
     override func displaying(_ context: CGContext, _ size: CGSize, _ isCancelled: Bool) {
         guard let model = model as? DanmakuTextCellModel else { return }
         let text = NSString(string: model.text)
-        context.setAlpha(CGFloat(Settings.danmuAlpha.rawValue))
-        context.setLineWidth(CGFloat(Settings.danmuStrokeWidth.rawValue))
-        context.setLineJoin(.round)
-        context.saveGState()
-        context.setTextDrawingMode(.stroke)
+        let alpha = CGFloat(Settings.danmuAlpha.rawValue)
+        let strokeWidth = CGFloat(Settings.danmuStrokeWidth.rawValue)
+        let strokeAlpha = CGFloat(Settings.danmuStrokeAlpha.rawValue)
+        context.setAlpha(alpha)
 
-        let strokeColor = UIColor(red: 0.2, green: 0.2, blue: 0.2, alpha: CGFloat(Settings.danmuStrokeAlpha.rawValue))
-        let attributes: [NSAttributedString.Key: Any] = [.font: model.font, .foregroundColor: strokeColor]
-        context.setStrokeColor(strokeColor.cgColor)
-        text.draw(at: .zero, withAttributes: attributes)
-        context.restoreGState()
+        if strokeWidth > 0 && strokeAlpha > 0 {
+            context.setLineWidth(strokeWidth)
+            context.setLineJoin(.round)
+            context.saveGState()
+            context.setTextDrawingMode(.stroke)
+
+            let strokeColor = UIColor(red: 0.2, green: 0.2, blue: 0.2, alpha: strokeAlpha)
+            let attributes: [NSAttributedString.Key: Any] = [.font: model.font, .foregroundColor: strokeColor]
+            context.setStrokeColor(strokeColor.cgColor)
+            text.draw(at: .zero, withAttributes: attributes)
+            context.restoreGState()
+        }
 
         let attributes1: [NSAttributedString.Key: Any] = [.font: model.font, .foregroundColor: model.color]
         context.setTextDrawingMode(.fill)
