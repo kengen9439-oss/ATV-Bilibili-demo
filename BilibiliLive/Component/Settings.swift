@@ -63,6 +63,9 @@ enum Settings {
     @UserDefault("Settings.multiCDNEnabled", defaultValue: false)
     static var multiCDNEnabled: Bool
 
+    @UserDefault("Settings.autoCDNProbeEnabled", defaultValue: false)
+    static var autoCDNProbeEnabled: Bool
+
     @UserDefault("Settings.danmuMask", defaultValue: true)
     static var danmuMask: Bool
 

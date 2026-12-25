@@ -89,7 +89,7 @@ actor PlayerMediaWarmupManager {
         guard cancellationGeneration == generation else { throw CancellationError() }
         // 传输模式与播放偏好纳入缓存身份：切换画质/编码/加速后不复用过期预热资产。
         let transportSnapshot: MediaTransportMode = Settings.multiCDNEnabled ? .accelerated : .direct
-        let settingsKey = "q\(Settings.mediaQuality.qn)_avc\(Settings.preferAvc ? 1 : 0)_lock\(Settings.lockInitialStream ? 1 : 0)_la\(Settings.losslessAudio ? 1 : 0)"
+        let settingsKey = "q\(Settings.mediaQuality.qn)_avc\(Settings.preferAvc ? 1 : 0)_lock\(Settings.lockInitialStream ? 1 : 0)_la\(Settings.losslessAudio ? 1 : 0)_cdn\(Settings.autoCDNProbeEnabled ? 1 : 0)"
         let key = resolvedPlayInfo.sequenceKey + "#" + transportCacheKey(for: transportSnapshot) + "#" + settingsKey
         if let cached = prepared[key] {
             touch(key)
@@ -105,7 +105,7 @@ actor PlayerMediaWarmupManager {
             let snapshot = try await playContextCache.context(for: resolvedPlayInfo, mode: .regular)
             try Task.checkCancellation()
             var resolvedHost: String?
-            if transportSnapshot == .direct {
+            if transportSnapshot == .direct, Settings.autoCDNProbeEnabled {
                 let candidates = BilibiliVideoResourceLoaderDelegate.primaryCDNCandidates(from: snapshot.videoPlayURLInfo)
                 if let best = await CDNDiagnostics.pickFastestHost(urls: candidates) {
                     resolvedHost = best

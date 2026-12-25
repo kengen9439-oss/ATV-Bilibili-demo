@@ -285,6 +285,7 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
             noteAcceleratedWaiting(isWaiting: isWaitingToPlay)
             return
         }
+        guard Settings.autoCDNProbeEnabled else { return }
         let requiredMbps = Double(playerDelegate?.primaryVideoBandwidth ?? 0) / 1_000_000
         Logger.info("[cdn] 检测到卡顿 (waiting=\(isWaitingToPlay), stallDelta=\(stallDelta), buffered \(String(format: "%.1f", buffered))s)，重新测速")
         Task { @MainActor [weak self] in
@@ -525,8 +526,8 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         lastStreamIndex = streamIndex
 
         var resolvedHost = preferredHost
-        // 加速模式使用下载器内的 CDN 动态调度，不再重复执行旧版起播测速
-        if resolvedHost == nil, mode != .accelerated {
+        // 加速模式使用下载器内的 CDN 动态调度；关闭内置测速时直接使用上游分流默认节点（PCDN 仍本地垫底）
+        if resolvedHost == nil, mode != .accelerated, Settings.autoCDNProbeEnabled {
             let candidates = BilibiliVideoResourceLoaderDelegate.primaryCDNCandidates(from: urlInfo, maxQuality: maxQuality, streamIndex: streamIndex)
             if let best = await CDNDiagnostics.pickFastestHost(urls: candidates) {
                 resolvedHost = best
@@ -534,6 +535,8 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
             }
         } else if mode == .accelerated {
             Logger.info("[cdn] 加速模式：跳过起播测速，由下载器动态调度")
+        } else if resolvedHost == nil {
+            Logger.info("[cdn] 已关闭内置 CDN 测速，直接使用首选常规节点")
         }
 
         return try await PlayerMediaFactory.prepare(aid: playData.aid,
