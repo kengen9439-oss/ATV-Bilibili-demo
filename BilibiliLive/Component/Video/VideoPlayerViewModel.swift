@@ -219,7 +219,7 @@ class VideoPlayerViewModel {
         do {
             if playInfo.isBangumi {
                 do {
-                    playData = try await WebRequest.requestPcgPlayUrl(aid: aid, cid: cid, options: playContextMode.requestOptions)
+                    playData = try await WebRequest.requestPcgPlayUrl(aid: aid, cid: cid, epid: playInfo.epid, options: playContextMode.requestOptions)
                 } catch let err as RequestError {
                     if case let .statusFail(code, _) = err,
                        code == -404 || code == -10403,
@@ -340,7 +340,8 @@ class VideoPlayerViewModel {
                                           minimizeStalling: playMode != .preview,
                                           isMuted: playMode == .preview && previewMuted,
                                           mediaWarmupManager: playMode != .preview ? mediaWarmupManager : nil,
-                                          preferredForwardBufferDuration: playMode == .preview ? 2.5 : 8)
+                                          preferredForwardBufferDuration: playMode == .preview ? 2.5 : 8,
+                                          enableIFrameThumbnails: playMode != .preview && Settings.scrubThumbnailEnabled)
         playplugin.onLoadFailure = { [weak self] message in
             self?.loadResult.send(.failure(message))
         }

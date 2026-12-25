@@ -137,6 +137,9 @@ enum Settings {
     @UserDefault("Settings.continouslyPlay", defaultValue: true)
     static var continouslyPlay: Bool
 
+    @UserDefault("Settings.scrubThumbnailEnabled", defaultValue: true)
+    static var scrubThumbnailEnabled: Bool
+
     @UserDefault("Settings.loopPlay", defaultValue: false)
     static var loopPlay: Bool
 

@@ -23,6 +23,8 @@ class TabBarPageVCFactory {
             vc = HotViewController()
         case .ranking:
             vc = RankingViewController()
+        case .cinema:
+            vc = CinemaViewController()
         case .follows:
             vc = FollowsViewController()
         case .favorite:

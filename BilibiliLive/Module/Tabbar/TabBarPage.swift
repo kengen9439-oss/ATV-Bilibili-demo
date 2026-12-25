@@ -11,6 +11,7 @@ enum TabBarPage: String, CaseIterable, Codable {
     case feed
     case hot
     case ranking
+    case cinema
     case follows
     case favorite
     case personal
@@ -34,6 +35,8 @@ enum TabBarPage: String, CaseIterable, Codable {
             return "热门"
         case .ranking:
             return "排行榜"
+        case .cinema:
+            return "影视"
         case .follows:
             return "关注"
         case .favorite:
@@ -69,7 +72,7 @@ enum TabBarPage: String, CaseIterable, Codable {
     }
 
     static var defaultTabBarPages: [TabBarPage] {
-        [.live, .feed, .hot, .ranking, .follows, .favorite, .personal, .search]
+        [.live, .feed, .hot, .ranking, .cinema, .follows, .favorite, .personal, .search]
     }
 
     static var allConfigurablePages: [TabBarPage] {

@@ -141,9 +141,13 @@ class BVideoQualityPlugin: NSObject, CommonPlayerPlugin {
             )
         }
 
-        // 初始选中与播放器起播规则一致的首选流
+        // 初始选中与播放器起播规则一致的首选流（优先排除当前设备不支持的 AV1 / 8K 流）
+        let deviceSupported = candidates.filter {
+            StreamMenuFormatting.isDeviceSupportedVODStream(id: $0.id, width: $0.width, height: $0.height, codecs: $0.codecs)
+        }
+        let initialPool = deviceSupported.isEmpty ? candidates : deviceSupported
         currentStreamIndex = StreamMenuFormatting.initialVODStreamIndex(
-            streams: candidates,
+            streams: initialPool,
             qualityLimit: Settings.mediaQuality.qn,
             preferAvc: preferAvc
         )

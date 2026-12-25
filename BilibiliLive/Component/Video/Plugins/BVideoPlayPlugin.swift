@@ -20,10 +20,12 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
     private let isMuted: Bool
     private let mediaWarmupManager: PlayerMediaWarmupManager?
     private let preferredForwardBufferDuration: TimeInterval
+    private let enableIFrameThumbnails: Bool
     private var currentQualityId: Int?
     private var currentPlaybackTime: Double = 0
     /// 首次起播若有历史续播位置，先门控 autoPlayWhenReady，待 seek 完成后再正式开播，避免白下/闪播 0:00 片头
     private var pendingInitialSeekPos: Int?
+    private var hasAttemptedCompatibilityFallback = false
     // 记录最近一次实际用于加载的 maxQuality/streamIndex，host 切换时原样复用，
     // 不去动用户当前的画质模式（自动多档 fallback 还是手动锁定某一档）
     private var lastMaxQuality: Int?
@@ -89,7 +91,8 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
          minimizeStalling: Bool = true,
          isMuted: Bool = false,
          mediaWarmupManager: PlayerMediaWarmupManager? = nil,
-         preferredForwardBufferDuration: TimeInterval = 8)
+         preferredForwardBufferDuration: TimeInterval = 8,
+         enableIFrameThumbnails: Bool = true)
     {
         self.playInfo = playInfo
         playData = detailData
@@ -98,6 +101,7 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         self.isMuted = isMuted
         self.mediaWarmupManager = mediaWarmupManager
         self.preferredForwardBufferDuration = preferredForwardBufferDuration
+        self.enableIFrameThumbnails = enableIFrameThumbnails
         currentQualityId = playData.videoPlayURLInfo.quality
         if let startPos = detailData.playerStartPos, startPos > 0 {
             pendingInitialSeekPos = startPos
@@ -126,13 +130,136 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         return lines.joined(separator: "\n")
     }
 
-    func playerDidFail(player _: AVPlayer) {
+    func playerDidFail(player: AVPlayer) {
         pendingInitialSeekPos = nil
         (playerVC?.parent as? CommonPlayerViewController)?.autoPlayWhenReady = true
-        // 加速传输整体失败时有限恢复为直连；用户暂停时不擅自续播（由恢复路径保护）。
-        guard transportMode == .accelerated else { return }
-        Task { @MainActor [weak self] in
-            await self?.recoverAcceleratedToDirect()
+        let reason = formatFailureReason(from: player.currentItem)
+        Logger.warn("[player] AVPlayerItem failed: \(reason)")
+
+        // 加速传输整体失败时优先有限恢复为直连；用户暂停时不擅自续播（由恢复路径保护）。
+        if transportMode == .accelerated && acceleratedRecoveryAttempts < maxAcceleratedRecoveries {
+            Task { @MainActor [weak self] in
+                await self?.recoverAcceleratedToDirect()
+            }
+            return
+        }
+
+        // 自动兼容性降级：回退到 SDR / AVC / 标准 AAC / 备用 CDN 重试一次，避免直接显示红色禁止图标。
+        if !hasAttemptedCompatibilityFallback {
+            hasAttemptedCompatibilityFallback = true
+            let fallback = pickCompatibilityFallback()
+            let fallbackDesc = fallback.streamIndex.map(String.init) ?? "auto"
+            Logger.info("[player] 触发兼容性自动降级 streamIndex=\(fallbackDesc) host=\(fallback.preferredHost ?? "-")")
+            Task { @MainActor [weak self] in
+                await self?.recoverWithCompatibilityFallback(streamIndex: fallback.streamIndex,
+                                                             preferredHost: fallback.preferredHost,
+                                                             reason: reason)
+            }
+            return
+        }
+
+        onLoadFailure?("视频解码或拉流失败，请尝试切换清晰度或检查网络分流。\n\(reason)")
+    }
+
+    private func formatFailureReason(from item: AVPlayerItem?) -> String {
+        var parts = [String]()
+        if let err = item?.error as NSError? {
+            parts.append("\(err.domain)(\(err.code)): \(err.localizedDescription)")
+        }
+        if let event = item?.errorLog()?.events.last {
+            let host = URLComponents(string: event.uri ?? "")?.host ?? "-"
+            let comment = event.errorComment ?? ""
+            parts.append("status=\(event.errorStatusCode) host=\(host) \(comment)".trimmingCharacters(in: .whitespaces))
+        }
+        return parts.isEmpty ? "未知播放错误" : parts.joined(separator: " | ")
+    }
+
+    private func pickCompatibilityFallback() -> (streamIndex: Int?, preferredHost: String?) {
+        let streams = playData.videoPlayURLInfo.dash.video
+        let currentHost = playerDelegate?.currentSegmentHost
+        let altHost = playerDelegate?.cdnCandidates.compactMap { URLComponents(string: $0)?.host }.first { $0 != currentHost }
+
+        let supported = streams.enumerated().filter { _, stream in
+            StreamMenuFormatting.isDeviceSupportedVODStream(id: stream.id,
+                                                            width: stream.width,
+                                                            height: stream.height,
+                                                            codecs: stream.codecs)
+        }
+        let sdrPool = supported.filter { _, stream in
+            stream.id <= 120 && !stream.codecs.lowercased().hasPrefix("dvh")
+        }
+        let pool = sdrPool.isEmpty ? supported : sdrPool
+        let currentQN = currentQualityId ?? 0
+
+        if currentQN >= 125, let bestSDR = pool.sorted(by: { lhs, rhs in
+            StreamMenuFormatting.isPreferredVODStream(lhsId: lhs.element.id,
+                                                      lhsCodecs: lhs.element.codecs,
+                                                      lhsBandwidth: lhs.element.bandwidth,
+                                                      rhsId: rhs.element.id,
+                                                      rhsCodecs: rhs.element.codecs,
+                                                      rhsBandwidth: rhs.element.bandwidth,
+                                                      preferAvc: true)
+        }).first {
+            return (bestSDR.offset, altHost)
+        }
+
+        let avcCandidates = pool.filter { offset, stream in
+            stream.codecs.lowercased().hasPrefix("avc") && offset != lastStreamIndex
+        }
+        if let bestAVC = avcCandidates.max(by: { $0.element.id < $1.element.id }) {
+            return (bestAVC.offset, altHost)
+        }
+
+        let lowerCandidates = pool.filter { offset, _ in offset != lastStreamIndex }
+        if let fallback = lowerCandidates.max(by: { $0.element.id < $1.element.id }) {
+            return (fallback.offset, altHost)
+        }
+
+        return (lastStreamIndex, altHost)
+    }
+
+    @MainActor
+    private func recoverWithCompatibilityFallback(streamIndex: Int?, preferredHost: String?, reason: String) async {
+        let currentTime = playerVC?.player?.currentTime().seconds ?? 0
+        if currentTime.isFinite && currentTime > 0 {
+            currentPlaybackTime = currentTime
+        } else if let startPos = playData.playerStartPos, startPos > 0 {
+            currentPlaybackTime = Double(startPos)
+        } else {
+            currentPlaybackTime = 0
+        }
+
+        let commonVC = playerVC?.parent as? CommonPlayerViewController
+        commonVC?.autoPlayWhenReady = false
+        defer {
+            DispatchQueue.main.async {
+                commonVC?.autoPlayWhenReady = true
+            }
+        }
+        do {
+            let generation = beginLoadGeneration()
+            try await playmedia(urlInfo: playData.videoPlayURLInfo,
+                                playerInfo: playData.playerInfo,
+                                generation: generation,
+                                streamIndex: streamIndex,
+                                preferredHost: preferredHost,
+                                isQualitySwitch: true,
+                                forceTransport: .direct,
+                                forceStandardAudio: true)
+            if let newPlayer = playerVC?.player {
+                if currentPlaybackTime > 0 {
+                    let tolerance = CMTime(seconds: 1, preferredTimescale: 1)
+                    await newPlayer.seek(to: CMTime(seconds: currentPlaybackTime, preferredTimescale: 1),
+                                         toleranceBefore: tolerance,
+                                         toleranceAfter: tolerance)
+                }
+                newPlayer.play()
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            Logger.warn("[player] 兼容性自动降级失败: \(error)")
+            onLoadFailure?("视频解码或拉流失败，请尝试切换清晰度或检查网络分流。\n\(reason)")
         }
     }
 
@@ -165,6 +292,7 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
 
     func playerDidStart(player _: AVPlayer) {
         startNetworkLogging()
+        playerDelegate?.prewarmIFrameIndexInBackground()
     }
 
     func playerDidCleanUp(player: AVPlayer) {
@@ -433,6 +561,8 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
     {
         if isQualitySwitch {
             pendingInitialSeekPos = nil
+        } else {
+            hasAttemptedCompatibilityFallback = false
         }
         acceleratedRecoveryAttempts = 0
         acceleratedWaitingSince = nil
@@ -495,7 +625,8 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
                            streamIndex: Int? = nil,
                            preferredHost: String? = nil,
                            isQualitySwitch: Bool = false,
-                           forceTransport: MediaTransportMode? = nil) async throws
+                           forceTransport: MediaTransportMode? = nil,
+                           forceStandardAudio: Bool = false) async throws
     {
         _ = try ensureActiveLoad(generation)
         let prepared = try await preparedMedia(urlInfo: urlInfo,
@@ -504,7 +635,8 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
                                                streamIndex: streamIndex,
                                                preferredHost: preferredHost,
                                                isQualitySwitch: isQualitySwitch,
-                                               forceTransport: forceTransport)
+                                               forceTransport: forceTransport,
+                                               forceStandardAudio: forceStandardAudio)
         // The await above may finish after a newer load generation. Validate
         // before retaining its resource-loader delegate or touching the player.
         let playerVC = try ensureActiveLoad(generation)
@@ -529,11 +661,13 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
                                streamIndex: Int?,
                                preferredHost: String?,
                                isQualitySwitch: Bool,
-                               forceTransport: MediaTransportMode? = nil) async throws -> PreparedPlayerMedia
+                               forceTransport: MediaTransportMode? = nil,
+                               forceStandardAudio: Bool = false) async throws -> PreparedPlayerMedia
     {
         // 传输模式快照：设置只影响新建播放资源，已开始的不重建
         let mode = forceTransport ?? (Settings.multiCDNEnabled ? .accelerated : .direct)
         if !isQualitySwitch,
+           !forceStandardAudio,
            maxQuality == nil,
            streamIndex == nil,
            preferredHost == nil,
@@ -569,7 +703,10 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
                                                     maxQuality: maxQuality,
                                                     streamIndex: streamIndex,
                                                     preferredHost: resolvedHost,
-                                                    transportMode: mode)
+                                                    transportMode: mode,
+                                                    epid: playData.epid,
+                                                    forceStandardAudio: forceStandardAudio,
+                                                    enableIFrameThumbnails: enableIFrameThumbnails && !forceStandardAudio)
     }
 
     /// 加速传输不可恢复时的有限直连恢复：记录播放时间与用户暂停意图，

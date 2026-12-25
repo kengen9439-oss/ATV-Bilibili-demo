@@ -332,6 +332,23 @@ enum StreamMenuFormatting {
         return formatFrameRate(numeric)
     }
 
+    static func isDeviceSupportedVODStream(id: Int, width: Int?, height: Int?, codecs: String) -> Bool {
+        let lower = codecs.lowercased()
+        if lower.hasPrefix("av01") {
+            return false
+        }
+        if id >= 127 {
+            return false
+        }
+        if let width, width > 4096 {
+            return false
+        }
+        if let height, height > 2160 {
+            return false
+        }
+        return true
+    }
+
     static func vodDynamicRange(id: Int, codecs: String) -> StreamDynamicRange {
         let lower = codecs.lowercased()
         if id == 126 || lower.hasPrefix("dvh1") || lower.hasPrefix("dvhe") {

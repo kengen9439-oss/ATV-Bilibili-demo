@@ -504,12 +504,15 @@ extension WebRequest {
                                               "otype": "json"])
     }
 
-    static func requestPcgPlayUrl(aid: Int, cid: Int, options: PlayURLRequestOptions = .regular) async throws -> VideoPlayURLInfo {
+    static func requestPcgPlayUrl(aid: Int, cid: Int, epid: Int? = nil, options: PlayURLRequestOptions = .regular) async throws -> VideoPlayURLInfo {
         var parameters: [String: Any] = ["avid": aid,
                                          "cid": cid,
                                          "qn": options.qn,
                                          "fnver": 0,
                                          "fnval": options.fnval]
+        if let epid, epid > 0 {
+            parameters["ep_id"] = epid
+        }
         if options.supportMultiAudio {
             parameters["support_multi_audio"] = true
         }

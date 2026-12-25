@@ -17,6 +17,10 @@ struct RankCategoryInfo {
                       RankCategoryInfo(title: "动画", rid: 1005),
                       RankCategoryInfo(title: "番剧", rid: 1, isSeason: true),
                       RankCategoryInfo(title: "国创", rid: 4, isSeason: true),
+                      RankCategoryInfo(title: "电影", rid: 2, isSeason: true),
+                      RankCategoryInfo(title: "电视剧", rid: 5, isSeason: true),
+                      RankCategoryInfo(title: "纪录片", rid: 3, isSeason: true),
+                      RankCategoryInfo(title: "综艺", rid: 7, isSeason: true),
                       RankCategoryInfo(title: "音乐", rid: 1003),
                       RankCategoryInfo(title: "舞蹈", rid: 1004),
                       RankCategoryInfo(title: "游戏", rid: 1008),
@@ -43,6 +47,24 @@ class RankingViewController: CategoryViewController {
                     return CategoryDisplayModel(title: $0.title, contentVC: RankingVideoContentViewController(info: $0))
                 }
             }
+        super.viewDidLoad()
+    }
+}
+
+class CinemaViewController: CategoryViewController {
+    private static let cinemaCategories = [
+        RankCategoryInfo(title: "电影", rid: 2, isSeason: true),
+        RankCategoryInfo(title: "电视剧", rid: 5, isSeason: true),
+        RankCategoryInfo(title: "纪录片", rid: 3, isSeason: true),
+        RankCategoryInfo(title: "综艺", rid: 7, isSeason: true),
+        RankCategoryInfo(title: "番剧", rid: 1, isSeason: true),
+        RankCategoryInfo(title: "国创", rid: 4, isSeason: true),
+    ]
+
+    override func viewDidLoad() {
+        categories = Self.cinemaCategories.map {
+            CategoryDisplayModel(title: $0.title, contentVC: RankingSeasonContentViewController(info: $0))
+        }
         super.viewDidLoad()
     }
 }

@@ -104,6 +104,7 @@ actor PlayContextCache {
             if resolvedPlayInfo.isBangumi {
                 playURLInfo = try await WebRequest.requestPcgPlayUrl(aid: resolvedPlayInfo.aid,
                                                                      cid: cid,
+                                                                     epid: resolvedPlayInfo.epid,
                                                                      options: mode.requestOptions)
             } else {
                 playURLInfo = try await WebRequest.requestPlayUrl(aid: resolvedPlayInfo.aid,
