@@ -43,13 +43,16 @@ enum PlayerMediaFactory {
                              transportMode: transportMode)
         asset.resourceLoader.setDelegate(delegate, queue: DispatchQueue(label: "loader.\(aid).\(UUID().uuidString)"))
         try Task.checkCancellation()
-        let playable = try await asset.load(.isPlayable)
-        try Task.checkCancellation()
-        guard playable else {
-            throw "加载资源失败"
-        }
         try await withTaskCancellationHandler {
-            await delegate.prewarmPrimaryVideoIndex()
+            async let playableTask = asset.load(.isPlayable)
+            async let prewarmTask: Void = delegate.prewarmPrimaryVideoIndex()
+            let playable = try await playableTask
+            try Task.checkCancellation()
+            guard playable else {
+                delegate.cancelPendingIndexLoads()
+                throw "加载资源失败"
+            }
+            await prewarmTask
             try Task.checkCancellation()
         } onCancel: {
             delegate.cancelPendingIndexLoads()

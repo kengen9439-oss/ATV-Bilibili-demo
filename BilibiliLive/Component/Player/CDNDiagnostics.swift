@@ -36,8 +36,36 @@ enum CDNDiagnostics {
 
     /// 菜单手动测速 / 运行时切换：较大样本，结果更稳
     private static let fullProbeBytes = 2 * 1024 * 1024
-    /// 起播择优：小样本，控制在几百毫秒级，不拖慢起播
-    private static let quickProbeBytes = 256 * 1024
+    /// 起播择优：小样本竞速，避免拖慢起播黑屏
+    private static let quickProbeBytes = 64 * 1024
+    /// 最近最快节点缓存（5 分钟内起播直接命中，0ms）
+    private static let cacheLock = NSLock()
+    private static var cachedHost: (host: String, expiresAt: Date)?
+    private static let hostCacheTTL: TimeInterval = 300
+
+    static func recordFastestHost(_ host: String) {
+        cacheLock.lock()
+        cachedHost = (host: host, expiresAt: Date().addingTimeInterval(hostCacheTTL))
+        cacheLock.unlock()
+    }
+
+    static func invalidateHostCache(host: String? = nil) {
+        cacheLock.lock()
+        if host == nil || cachedHost?.host == host {
+            cachedHost = nil
+        }
+        cacheLock.unlock()
+    }
+
+    private static func validCachedHost() -> String? {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        guard let entry = cachedHost, entry.expiresAt > Date() else {
+            cachedHost = nil
+            return nil
+        }
+        return entry.host
+    }
 
     private static let session: Session = {
         let config = URLSessionConfiguration.ephemeral
@@ -49,8 +77,8 @@ enum CDNDiagnostics {
 
     private static let quickSession: Session = {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 3
-        config.timeoutIntervalForResource = 4
+        config.timeoutIntervalForRequest = 1.2
+        config.timeoutIntervalForResource = 1.5
         config.headers = HTTPHeaders(["User-Agent": Keys.userAgent])
         return Session(configuration: config)
     }()
@@ -61,19 +89,47 @@ enum CDNDiagnostics {
         await probeAll(urls: urls, bytes: fullProbeBytes, session: session)
     }
 
-    /// 起播用轻量测速，选出实测最快的 host；候选不足或全部失败时返回 nil。
+    /// 起播用并发竞速 + 短期缓存：命中缓存 0ms 返回；冷启动并发竞速前 3 个非 PCDN 节点，取首个成功响应。
     static func pickFastestHost(urls: [String]) async -> String? {
-        guard urls.count > 1 else {
-            return urls.first.flatMap { URLComponents(string: $0)?.host }
+        let nonPCDN = urls.filter { !BVideoUrlUtils.isPCDN($0) }
+        let pool = nonPCDN.isEmpty ? urls : nonPCDN
+        guard pool.count > 1 else {
+            return pool.first.flatMap { URLComponents(string: $0)?.host }
         }
-        let results = await probeAll(urls: urls, bytes: quickProbeBytes, session: quickSession)
-        let ranked = results.sorted { ($0.mbps ?? -1) > ($1.mbps ?? -1) }
-        let summary = ranked.map { r in
-            let speed = r.mbps.map { String(format: "%.1fMbps", $0) } ?? "失败"
-            return "\(r.host)=\(speed)"
-        }.joined(separator: ", ")
-        Logger.info("[cdn] 起播轻量测速 (\(quickProbeBytes / 1024)KB): \(summary)")
-        return ranked.first(where: { $0.mbps != nil })?.host
+
+        if let cached = validCachedHost(),
+           pool.contains(where: { URLComponents(string: $0)?.host == cached })
+        {
+            Logger.info("[cdn] 起播命中缓存 host: \(cached)")
+            return cached
+        }
+
+        let raceCandidates = Array(pool.prefix(3))
+        let winner = await withTaskGroup(of: ProbeResult.self, returning: ProbeResult?.self) { group in
+            for url in raceCandidates {
+                group.addTask {
+                    await probe(url: url, bytes: quickProbeBytes, session: quickSession)
+                }
+            }
+            for await result in group {
+                if result.mbps != nil {
+                    group.cancelAll()
+                    return result
+                }
+            }
+            return nil
+        }
+
+        if let winner {
+            recordFastestHost(winner.host)
+            let speed = winner.mbps.map { String(format: "%.1fMbps", $0) } ?? "-"
+            Logger.info("[cdn] 起播并发竞速胜出 (\(quickProbeBytes / 1024)KB): \(winner.host)=\(speed)")
+            return winner.host
+        }
+
+        let fallback = pool.first.flatMap { URLComponents(string: $0)?.host }
+        Logger.info("[cdn] 起播并发竞速均失败，回退首个候选: \(fallback ?? "nil")")
+        return fallback
     }
 
     /// 测速并把结果写进日志，返回适合直接显示的文本。

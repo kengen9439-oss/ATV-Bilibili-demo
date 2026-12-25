@@ -14,8 +14,12 @@ class CommonPlayerViewController: UIViewController {
     private var observations = Set<NSKeyValueObservation>()
     private var rateObserver: NSKeyValueObservation?
     private var statusObserver: NSKeyValueObservation?
+    private var timeControlStatusObserver: NSKeyValueObservation?
     private var playToEndObserver: Any?
     private var playbackStalledObserver: Any?
+    private var hasShownFirstPlayback = false
+    private var initialLoadingOverlay: UIView?
+    private var initialLoadingSpinner: UIActivityIndicatorView?
     private var isEnd = false
     private var isRestoringFromPip = false
     private var isTransportBarVisible = false
@@ -37,6 +41,7 @@ class CommonPlayerViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        view.backgroundColor = BLTheme.canvasBase
         addChild(playerVC)
         view.addSubview(playerVC.view)
         playerVC.didMove(toParent: self)
@@ -44,6 +49,10 @@ class CommonPlayerViewController: UIViewController {
         playerVC.showsPlaybackControls = showsPlaybackControls
         playerVC.allowsPictureInPicturePlayback = allowsPictureInPicturePlayback
         playerVC.delegate = self
+
+        if showsPlaybackControls {
+            setupInitialLoadingOverlay()
+        }
 
         let playerObservation = playerVC.observe(\.player, options: [.old, .new]) { [weak self] vc, obs in
             Logger.debug("player changed: \(String(describing: obs.oldValue)) -> \(String(describing: obs.newValue))")
@@ -104,6 +113,7 @@ class CommonPlayerViewController: UIViewController {
     func playerDidFail(player: AVPlayer) {}
 
     func showErrorAlertAndExit(title: String = "播放失败", message: String = "未知错误") {
+        hideInitialLoadingOverlay()
         let alertController = UIAlertController(title: title, message: message, preferredStyle: .alert)
         let actionOk = UIAlertAction(title: "OK", style: .default) {
             [weak self] _ in
@@ -152,9 +162,59 @@ class CommonPlayerViewController: UIViewController {
         playerVC.player = nil
     }
 
+    private func setupInitialLoadingOverlay() {
+        guard initialLoadingOverlay == nil else { return }
+        let blurView = UIVisualEffectView(effect: UIBlurEffect(style: .dark))
+        blurView.isUserInteractionEnabled = false
+        blurView.contentView.backgroundColor = BLTheme.sidebarPanelFill
+        blurView.layer.cornerRadius = 22
+        blurView.layer.cornerCurve = .continuous
+        blurView.clipsToBounds = true
+        blurView.layer.borderWidth = 1
+        blurView.layer.borderColor = BLTheme.hairlineBorder.cgColor
+
+        let spinner = UIActivityIndicatorView(style: .large)
+        spinner.color = BLTheme.accentPink
+        spinner.startAnimating()
+
+        let label = UILabel()
+        label.text = "正在加载视频..."
+        label.font = .systemFont(ofSize: 28, weight: .medium)
+        label.textColor = BLTheme.textPrimary
+
+        let stack = UIStackView(arrangedSubviews: [spinner, label])
+        stack.axis = .horizontal
+        stack.alignment = .center
+        stack.spacing = 18
+
+        blurView.contentView.addSubview(stack)
+        stack.snp.makeConstraints { make in
+            make.edges.equalToSuperview().inset(UIEdgeInsets(top: 22, left: 32, bottom: 22, right: 32))
+        }
+
+        view.addSubview(blurView)
+        blurView.snp.makeConstraints { make in
+            make.center.equalToSuperview()
+        }
+
+        initialLoadingOverlay = blurView
+        initialLoadingSpinner = spinner
+    }
+
+    private func hideInitialLoadingOverlay() {
+        guard let overlay = initialLoadingOverlay, !overlay.isHidden else { return }
+        initialLoadingSpinner?.stopAnimating()
+        UIView.animate(withDuration: 0.2, animations: {
+            overlay.alpha = 0
+        }, completion: { _ in
+            overlay.isHidden = true
+        })
+    }
+
     private func cleanUpObserver() {
         rateObserver = nil
         statusObserver = nil
+        timeControlStatusObserver = nil
         if let playToEndObserver {
             NotificationCenter.default.removeObserver(playToEndObserver)
         }
@@ -176,6 +236,16 @@ extension CommonPlayerViewController {
                     self?.playerRateDidChange(player: player)
                 }
             }
+            timeControlStatusObserver = player.observe(\.timeControlStatus, options: [.initial, .new]) {
+                [weak self] observedPlayer, _ in
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    if observedPlayer.timeControlStatus == .playing {
+                        self.hasShownFirstPlayback = true
+                        self.hideInitialLoadingOverlay()
+                    }
+                }
+            }
             if let playItem = player.currentItem {
                 observePlayerItem(playItem)
             }
@@ -187,6 +257,8 @@ extension CommonPlayerViewController {
 
     private func playerRateDidChange(player: AVPlayer) {
         if player.rate > 0 {
+            hasShownFirstPlayback = true
+            hideInitialLoadingOverlay()
             activePlugins.forEach { $0.playerDidStart(player: player) }
             playerDidStart(player: player)
         } else if player.rate == 0 {
@@ -211,6 +283,7 @@ extension CommonPlayerViewController {
                     player.play()
                 }
             case .failed:
+                hideInitialLoadingOverlay()
                 activePlugins.forEach { $0.playerDidFail(player: player) }
                 playerDidFail(player: player)
             default:

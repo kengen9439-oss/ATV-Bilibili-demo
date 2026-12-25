@@ -294,6 +294,7 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         guard candidates.count > 1 else { return }
         isEvaluatingHostSwitch = true
         defer { isEvaluatingHostSwitch = false }
+        CDNDiagnostics.invalidateHostCache(host: currentHost)
 
         Logger.info("[cdn] \(currentHost) 因卡顿重新测速 \(candidates.count) 个候选")
         let results = await CDNDiagnostics.probeAll(urls: candidates)
@@ -334,6 +335,7 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         }
 
         lastHostSwitchAt = Date()
+        CDNDiagnostics.recordFastestHost(target.host)
         Logger.info("[cdn] 切换 host: \(currentHost) -> \(target.host) (实测\(String(format: "%.1f", targetMbps))Mbps, \(reason))")
         await switchHost(to: target.host)
     }
