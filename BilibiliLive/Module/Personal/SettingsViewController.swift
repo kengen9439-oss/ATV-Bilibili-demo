@@ -72,7 +72,7 @@ class SettingsViewController: UIViewController {
             header.pinToVisibleBounds = false
             section.boundarySupplementaryItems = [header]
             section.interGroupSpacing = 12
-            section.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 0, bottom: 24, trailing: 36)
+            section.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: 28, trailing: 44)
             return section
         }
         let cv = UICollectionView(frame: .zero, collectionViewLayout: layout)
@@ -89,7 +89,7 @@ class SettingsViewController: UIViewController {
         collectionView.remembersLastFocusedIndexPath = false
         collectionView.snp.makeConstraints { make in
             make.top.right.bottom.equalToSuperview()
-            make.left.equalToSuperview().offset(12)
+            make.left.equalToSuperview().offset(8)
         }
 
         collectionView.delegate = self
@@ -127,7 +127,7 @@ class SettingsViewController: UIViewController {
             }
 
             SectionModel(title: "界面") {
-                Navigation(title: "自定义Tab栏", desp: "") { [weak self] in
+                Navigation(title: "自定义导航栏与「我的」顺序", desp: "排序 / 移动") { [weak self] in
                     let controller = TabBarCustomizationViewController()
                     self?.present(controller, animated: true)
                 }

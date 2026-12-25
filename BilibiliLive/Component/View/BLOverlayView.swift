@@ -11,7 +11,7 @@ import UIKit
 class BLOverlayView: UIView {
     // MARK: - UI Elements
 
-    var fontSize: CGFloat = 21
+    var fontSize: CGFloat = 19
 
     // 1. 渐变层
     private let gradientLayer: CAGradientLayer = {
@@ -29,7 +29,7 @@ class BLOverlayView: UIView {
     private let leftStackView: UIStackView = {
         let stack = UIStackView()
         stack.axis = .horizontal
-        stack.spacing = 12
+        stack.spacing = 10
         stack.alignment = .center
         return stack
     }()
@@ -38,7 +38,7 @@ class BLOverlayView: UIView {
     private let rightStackView: UIStackView = {
         let stack = UIStackView()
         stack.axis = .horizontal
-        stack.spacing = 12
+        stack.spacing = 10
         stack.alignment = .center
         return stack
     }()
@@ -106,14 +106,14 @@ class BLOverlayView: UIView {
     private func setupConstraints() {
         // 左侧容器
         leftStackView.snp.makeConstraints { make in
-            make.leading.equalToSuperview().offset(8)
-            make.bottom.equalToSuperview().offset(-6)
+            make.leading.equalToSuperview().offset(10)
+            make.bottom.equalToSuperview().offset(-8)
         }
 
         // 右侧容器
         rightStackView.snp.makeConstraints { make in
-            make.trailing.equalToSuperview().offset(-8)
-            make.bottom.equalToSuperview().offset(-6)
+            make.trailing.equalToSuperview().offset(-10)
+            make.bottom.equalToSuperview().offset(-8)
         }
 
         // 角标
@@ -178,7 +178,7 @@ class BLOverlayView: UIView {
 
         let label = UILabel()
         label.textColor = .white
-        label.font = .systemFont(ofSize: fontSize)
+        label.font = .systemFont(ofSize: fontSize, weight: .medium)
         label.text = text
         label.shadowColor = UIColor.black.withAlphaComponent(0.6)
         label.shadowOffset = CGSize(width: 0, height: 1)

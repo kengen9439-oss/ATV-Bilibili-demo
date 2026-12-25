@@ -13,6 +13,7 @@ final class FeedFlowListCell: BLMotionCollectionViewCell {
     var onLongPress: (() -> Void)?
 
     private let blurBackgroundView = UIVisualEffectView(effect: UIBlurEffect(style: .dark))
+    private let accentBar = UIView()
     private let imageView = UIImageView()
     private let titleLabel = UILabel()
     private let metaLabel = UILabel()
@@ -21,7 +22,7 @@ final class FeedFlowListCell: BLMotionCollectionViewCell {
 
     override func setup() {
         super.setup()
-        scaleFactor = 1.06
+        scaleFactor = 1.04
         let longpress = UILongPressGestureRecognizer(target: self, action: #selector(actionLongPress(sender:)))
         addGestureRecognizer(longpress)
 
@@ -31,12 +32,25 @@ final class FeedFlowListCell: BLMotionCollectionViewCell {
         }
         blurBackgroundView.layer.cornerRadius = 20
         blurBackgroundView.layer.cornerCurve = .continuous
+        blurBackgroundView.layer.borderWidth = 1
         blurBackgroundView.clipsToBounds = true
+
+        accentBar.backgroundColor = BLTheme.accentPink
+        accentBar.layer.cornerRadius = 2
+        accentBar.layer.cornerCurve = .continuous
+        blurBackgroundView.contentView.addSubview(accentBar)
+        accentBar.snp.makeConstraints { make in
+            make.leading.equalToSuperview().offset(6)
+            make.centerY.equalToSuperview()
+            make.width.equalTo(4)
+            make.height.equalTo(44)
+        }
 
         blurBackgroundView.contentView.addSubview(imageView)
         imageView.snp.makeConstraints { make in
-            make.leading.top.bottom.equalToSuperview().inset(14)
-            make.width.equalTo(170)
+            make.leading.equalToSuperview().offset(16)
+            make.top.bottom.equalToSuperview().inset(12)
+            make.width.equalTo(186)
         }
         imageView.layer.cornerRadius = 14
         imageView.layer.cornerCurve = .continuous
@@ -54,20 +68,21 @@ final class FeedFlowListCell: BLMotionCollectionViewCell {
 
         titleLabel.snp.makeConstraints { make in
             make.top.equalToSuperview().offset(18)
-            make.leading.equalTo(imageView.snp.trailing).offset(18)
+            make.leading.equalTo(imageView.snp.trailing).offset(16)
             make.trailing.equalToSuperview().offset(-18)
         }
-        titleLabel.font = .systemFont(ofSize: 28, weight: .semibold)
+        titleLabel.font = .systemFont(ofSize: 25, weight: .semibold)
         titleLabel.textColor = .white
         titleLabel.numberOfLines = 2
+        titleLabel.lineBreakMode = .byTruncatingTail
 
         metaLabel.snp.makeConstraints { make in
             make.leading.equalTo(titleLabel)
             make.trailing.equalTo(titleLabel)
             make.bottom.equalToSuperview().offset(-18)
         }
-        metaLabel.font = .systemFont(ofSize: 22, weight: .medium)
-        metaLabel.textColor = UIColor.white.withAlphaComponent(0.78)
+        metaLabel.font = .systemFont(ofSize: 20, weight: .medium)
+        metaLabel.textColor = UIColor(white: 1.0, alpha: 0.72)
         metaLabel.numberOfLines = 1
     }
 
@@ -118,8 +133,25 @@ final class FeedFlowListCell: BLMotionCollectionViewCell {
     }
 
     private func updateAppearance() {
-        blurBackgroundView.effect = UIBlurEffect(style: isFocused || isCurrent ? .light : .dark)
-        titleLabel.textColor = isFocused || isCurrent ? .black : .white
-        metaLabel.textColor = isFocused || isCurrent ? UIColor.black.withAlphaComponent(0.75) : UIColor.white.withAlphaComponent(0.78)
+        blurBackgroundView.effect = UIBlurEffect(style: .dark)
+        if isFocused {
+            blurBackgroundView.contentView.backgroundColor = UIColor(white: 1.0, alpha: 0.94)
+            blurBackgroundView.layer.borderColor = UIColor.white.cgColor
+            titleLabel.textColor = BLTheme.textOnLight
+            metaLabel.textColor = UIColor(hex: 0x33333D)
+            accentBar.alpha = 1
+        } else if isCurrent {
+            blurBackgroundView.contentView.backgroundColor = UIColor(hex: 0x16161C, alpha: 0.80)
+            blurBackgroundView.layer.borderColor = BLTheme.accentPink.withAlphaComponent(0.65).cgColor
+            titleLabel.textColor = .white
+            metaLabel.textColor = UIColor(white: 1.0, alpha: 0.78)
+            accentBar.alpha = 1
+        } else {
+            blurBackgroundView.contentView.backgroundColor = UIColor(hex: 0x101015, alpha: 0.62)
+            blurBackgroundView.layer.borderColor = UIColor(white: 1.0, alpha: 0.10).cgColor
+            titleLabel.textColor = UIColor(white: 1.0, alpha: 0.90)
+            metaLabel.textColor = UIColor(white: 1.0, alpha: 0.62)
+            accentBar.alpha = 0
+        }
     }
 }

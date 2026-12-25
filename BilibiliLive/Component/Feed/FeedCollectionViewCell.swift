@@ -36,8 +36,8 @@ class FeedCollectionViewCell: BLMotionCollectionViewCell {
         imageView.layer.cornerRadius = 16
         imageView.layer.cornerCurve = .continuous
         imageView.backgroundColor = BLTheme.cardPlaceholder
-        imageView.layer.borderWidth = 1
-        imageView.layer.borderColor = BLTheme.hairlineBorder.cgColor
+        imageView.layer.borderWidth = 1.0
+        imageView.layer.borderColor = UIColor(white: 1.0, alpha: 0.08).cgColor
         imageView.clipsToBounds = true
         imageView.contentMode = .scaleAspectFill
 
@@ -55,7 +55,7 @@ class FeedCollectionViewCell: BLMotionCollectionViewCell {
         contentView.addSubview(infoView)
         infoView.snp.makeConstraints { make in
             make.leading.trailing.bottom.equalToSuperview()
-            make.top.equalTo(imageView.snp.bottom).offset(8)
+            make.top.equalTo(imageView.snp.bottom).offset(10)
         }
 
         let hStackView = UIStackView()
@@ -73,8 +73,6 @@ class FeedCollectionViewCell: BLMotionCollectionViewCell {
         hStackView.spacing = 10
         avatarView.backgroundColor = .clear
         avatarView.clipsToBounds = true
-        avatarView.layer.borderWidth = 1.5
-        avatarView.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
         avatarView.snp.makeConstraints { make in
             make.width.equalTo(avatarView.snp.height)
             make.height.equalTo(stackView.snp.height).multipliedBy(0.7)
@@ -95,7 +93,7 @@ class FeedCollectionViewCell: BLMotionCollectionViewCell {
         titleLabel.textColor = BLTheme.textPrimary
         titleLabel.setContentHuggingPriority(.required, for: .vertical)
         titleLabel.setContentCompressionResistancePriority(.required, for: .vertical)
-        titleLabel.fadeLength = 60
+        titleLabel.fadeLength = 18
         upLabel.setContentHuggingPriority(.required, for: .vertical)
         upLabel.setContentCompressionResistancePriority(.required, for: .vertical)
         upLabel.textColor = BLTheme.textSecondary
@@ -130,10 +128,10 @@ class FeedCollectionViewCell: BLMotionCollectionViewCell {
     override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
         super.didUpdateFocus(in: context, with: coordinator)
         coordinator.addCoordinatedAnimations {
-            self.imageView.layer.borderWidth = self.isFocused ? 3.0 : 1.0
+            self.imageView.layer.borderWidth = self.isFocused ? 2.5 : 1.0
             self.imageView.layer.borderColor = self.isFocused
-                ? BLTheme.accentPink.withAlphaComponent(0.9).cgColor
-                : BLTheme.hairlineBorder.cgColor
+                ? UIColor(white: 1.0, alpha: 0.92).cgColor
+                : UIColor(white: 1.0, alpha: 0.08).cgColor
             self.titleLabel.textColor = self.isFocused ? .white : BLTheme.textPrimary
         }
         if isFocused {
@@ -207,9 +205,9 @@ extension FeedDisplayStyle {
         case .large:
             return UIFont.preferredFont(forTextStyle: .headline)
         case .normal:
-            return UIFont.systemFont(ofSize: 30, weight: .semibold)
+            return UIFont.systemFont(ofSize: 28, weight: .semibold)
         case .sideBar:
-            return UIFont.systemFont(ofSize: 26, weight: .semibold)
+            return UIFont.systemFont(ofSize: 25, weight: .semibold)
         }
     }
 
@@ -218,9 +216,9 @@ extension FeedDisplayStyle {
         case .large:
             return UIFont.preferredFont(forTextStyle: .footnote)
         case .normal:
-            return UIFont.systemFont(ofSize: 24)
+            return UIFont.systemFont(ofSize: 22)
         case .sideBar:
-            return UIFont.systemFont(ofSize: 20, weight: .semibold)
+            return UIFont.systemFont(ofSize: 20, weight: .regular)
         }
     }
 }

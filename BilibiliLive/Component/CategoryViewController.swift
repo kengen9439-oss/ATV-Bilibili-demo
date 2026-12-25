@@ -15,15 +15,10 @@ class CategoryViewController: UIViewController, BLTabBarContentVCProtocol {
         var autoSelect: Bool? = true
     }
 
-    private let sidebarPanelView: UIVisualEffectView = {
-        let effectView = UIVisualEffectView(effect: UIBlurEffect(style: .dark))
-        effectView.contentView.backgroundColor = BLTheme.sidebarPanelFill
-        effectView.layer.cornerRadius = 28
-        effectView.layer.cornerCurve = .continuous
-        effectView.clipsToBounds = true
-        effectView.layer.borderWidth = 1
-        effectView.layer.borderColor = BLTheme.hairlineBorder.cgColor
-        return effectView
+    private let dividerView: UIView = {
+        let view = UIView()
+        view.backgroundColor = UIColor(white: 1.0, alpha: 0.08)
+        return view
     }()
 
     var typeCollectionView: UICollectionView!
@@ -44,29 +39,33 @@ class CategoryViewController: UIViewController, BLTabBarContentVCProtocol {
         if typeCollectionView != nil {
             return
         }
-        view.addSubview(sidebarPanelView)
-        sidebarPanelView.snp.makeConstraints { make in
-            make.leading.equalToSuperview().offset(36)
-            make.bottom.equalToSuperview().offset(-36)
-            make.top.equalTo(view.safeAreaLayoutGuide.snp.top).offset(16)
-            make.width.equalTo(400)
-        }
-
         typeCollectionView = UICollectionView(frame: .zero, collectionViewLayout: BLSettingLineCollectionViewCell.makeLayout())
         typeCollectionView.backgroundColor = .clear
+        typeCollectionView.clipsToBounds = false
         typeCollectionView.register(BLSettingLineCollectionViewCell.self, forCellWithReuseIdentifier: "cell")
-        sidebarPanelView.contentView.addSubview(typeCollectionView)
+        view.addSubview(typeCollectionView)
         typeCollectionView.snp.makeConstraints { make in
-            make.edges.equalToSuperview()
+            make.leading.equalToSuperview().offset(44)
+            make.top.equalTo(view.safeAreaLayoutGuide.snp.top).offset(16)
+            make.bottom.equalToSuperview()
+            make.width.equalTo(276)
         }
         typeCollectionView.dataSource = self
         typeCollectionView.delegate = self
+
+        view.addSubview(dividerView)
+        dividerView.snp.makeConstraints { make in
+            make.leading.equalTo(typeCollectionView.snp.trailing).offset(12)
+            make.top.equalTo(view.safeAreaLayoutGuide.snp.top).offset(20)
+            make.bottom.equalToSuperview().offset(-44)
+            make.width.equalTo(1)
+        }
 
         view.addSubview(contentView)
         contentView.snp.makeConstraints { make in
             make.bottom.right.equalToSuperview()
             make.top.equalTo(view.safeAreaLayoutGuide.snp.top)
-            make.left.equalTo(sidebarPanelView.snp.right).offset(20)
+            make.left.equalTo(dividerView.snp.right).offset(12)
         }
         typeCollectionView.selectItem(at: IndexPath(item: 0, section: 0), animated: false, scrollPosition: .top)
         collectionView(typeCollectionView, didSelectItemAt: IndexPath(item: 0, section: 0))

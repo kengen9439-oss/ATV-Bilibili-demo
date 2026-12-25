@@ -32,13 +32,13 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
 
     private lazy var listCollectionView: UICollectionView = {
         let layout = UICollectionViewCompositionalLayout { _, _ in
-            let itemSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(132))
+            let itemSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(148))
             let item = NSCollectionLayoutItem(layoutSize: itemSize)
-            let groupSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(132))
+            let groupSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(148))
             let group = NSCollectionLayoutGroup.vertical(layoutSize: groupSize, subitems: [item])
             let section = NSCollectionLayoutSection(group: group)
-            section.interGroupSpacing = 16
-            section.contentInsets = NSDirectionalEdgeInsets(top: 24, leading: 0, bottom: 24, trailing: 20)
+            section.interGroupSpacing = 14
+            section.contentInsets = NSDirectionalEdgeInsets(top: 12, leading: 0, bottom: 28, trailing: 20)
             return section
         }
         let collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
@@ -56,6 +56,7 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
         let label = UILabel()
         label.font = .systemFont(ofSize: 42, weight: .bold)
         label.textColor = .white
+        label.isHidden = true
         return label
     }()
 
@@ -87,6 +88,18 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
         return view
     }()
 
+    private let infoBlurView: UIVisualEffectView = {
+        let effectView = UIVisualEffectView(effect: UIBlurEffect(style: .dark))
+        effectView.isUserInteractionEnabled = false
+        effectView.contentView.backgroundColor = UIColor(hex: 0x0C0C10, alpha: 0.52)
+        effectView.layer.cornerRadius = 24
+        effectView.layer.cornerCurve = .continuous
+        effectView.layer.borderWidth = 1
+        effectView.layer.borderColor = UIColor(white: 1.0, alpha: 0.14).cgColor
+        effectView.clipsToBounds = true
+        return effectView
+    }()
+
     private let infoOverlayView: UIView = {
         let view = UIView()
         view.isUserInteractionEnabled = false
@@ -95,7 +108,7 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
 
     private let previewTitleLabel: UILabel = {
         let label = UILabel()
-        label.font = .systemFont(ofSize: 44, weight: .bold)
+        label.font = .systemFont(ofSize: 38, weight: .bold)
         label.textColor = .white
         label.numberOfLines = 2
         return label
@@ -103,16 +116,16 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
 
     private let previewMetaLabel: UILabel = {
         let label = UILabel()
-        label.font = .systemFont(ofSize: 28, weight: .medium)
-        label.textColor = UIColor.white.withAlphaComponent(0.85)
+        label.font = .systemFont(ofSize: 25, weight: .medium)
+        label.textColor = UIColor(white: 1.0, alpha: 0.85)
         label.numberOfLines = 1
         return label
     }()
 
     private let previewHintLabel: UILabel = {
         let label = UILabel()
-        label.font = .systemFont(ofSize: 24, weight: .medium)
-        label.textColor = UIColor.white.withAlphaComponent(0.72)
+        label.font = .systemFont(ofSize: 21, weight: .regular)
+        label.textColor = UIColor(white: 1.0, alpha: 0.65)
         label.numberOfLines = 2
         return label
     }()
@@ -360,38 +373,43 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
 
         leftGradientScrimView.snp.makeConstraints { make in
             make.top.leading.bottom.equalToSuperview()
-            make.width.equalToSuperview().multipliedBy(0.5)
+            make.width.equalToSuperview().multipliedBy(0.52)
         }
 
         bottomGradientScrimView.snp.makeConstraints { make in
             make.leading.trailing.bottom.equalToSuperview()
-            make.height.equalToSuperview().multipliedBy(0.35)
+            make.height.equalToSuperview().multipliedBy(0.38)
         }
 
         view.addSubview(listTitleLabel)
         view.addSubview(listCollectionView)
 
         listTitleLabel.snp.makeConstraints { make in
-            make.top.equalTo(view.safeAreaLayoutGuide.snp.top).offset(12)
-            make.leading.equalToSuperview().offset(48)
+            make.top.equalTo(view.safeAreaLayoutGuide.snp.top)
+            make.leading.equalToSuperview().offset(44)
         }
 
         listCollectionView.snp.makeConstraints { make in
-            make.top.equalTo(listTitleLabel.snp.bottom).offset(18)
-            make.leading.equalToSuperview().offset(36)
+            make.top.equalTo(view.safeAreaLayoutGuide.snp.top).offset(16)
+            make.leading.equalToSuperview().offset(44)
             make.bottom.equalTo(view.safeAreaLayoutGuide.snp.bottom).offset(-24)
-            make.width.equalTo(470)
+            make.width.equalTo(600)
         }
 
-        view.addSubview(infoOverlayView)
+        view.addSubview(infoBlurView)
+        infoBlurView.contentView.addSubview(infoOverlayView)
         infoOverlayView.addSubview(previewTitleLabel)
         infoOverlayView.addSubview(previewMetaLabel)
         infoOverlayView.addSubview(previewHintLabel)
 
+        infoBlurView.snp.makeConstraints { make in
+            make.trailing.equalToSuperview().offset(-56)
+            make.bottom.equalTo(view.safeAreaLayoutGuide.snp.bottom).offset(-36)
+            make.width.equalTo(620)
+        }
+
         infoOverlayView.snp.makeConstraints { make in
-            make.trailing.equalToSuperview().offset(-60)
-            make.bottom.equalTo(view.safeAreaLayoutGuide.snp.bottom).offset(-40)
-            make.width.equalTo(500)
+            make.edges.equalToSuperview().inset(24)
         }
 
         previewTitleLabel.snp.makeConstraints { make in
@@ -423,8 +441,10 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
     private func installGradientLayers() {
         if leftGradientScrimView.layer.sublayers?.first(where: { $0 is CAGradientLayer }) == nil {
             let leftGradient = CAGradientLayer()
-            leftGradient.colors = [UIColor.black.withAlphaComponent(0.35).cgColor,
+            leftGradient.colors = [UIColor.black.withAlphaComponent(0.68).cgColor,
+                                   UIColor.black.withAlphaComponent(0.25).cgColor,
                                    UIColor.black.withAlphaComponent(0.0).cgColor]
+            leftGradient.locations = [0.0, 0.55, 1.0]
             leftGradient.startPoint = CGPoint(x: 0, y: 0.5)
             leftGradient.endPoint = CGPoint(x: 1, y: 0.5)
             leftGradientScrimView.layer.insertSublayer(leftGradient, at: 0)
@@ -436,7 +456,7 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
         if bottomGradientScrimView.layer.sublayers?.first(where: { $0 is CAGradientLayer }) == nil {
             let bottomGradient = CAGradientLayer()
             bottomGradient.colors = [UIColor.black.withAlphaComponent(0.0).cgColor,
-                                     UIColor.black.withAlphaComponent(0.55).cgColor]
+                                     UIColor.black.withAlphaComponent(0.72).cgColor]
             bottomGradient.startPoint = CGPoint(x: 0.5, y: 0)
             bottomGradient.endPoint = CGPoint(x: 0.5, y: 1)
             bottomGradientScrimView.layer.insertSublayer(bottomGradient, at: 0)

@@ -20,14 +20,14 @@ class BLSettingLineCollectionViewCell: BLMotionCollectionViewCell {
 
     override func setup() {
         super.setup()
-        scaleFactor = 1.04
+        scaleFactor = 1.03
 
-        layer.shadowColor = BLTheme.accentPink.cgColor
+        layer.shadowColor = UIColor.black.cgColor
         layer.shadowOffset = CGSize(width: 0, height: 10)
         layer.shadowRadius = 18
         layer.shadowOpacity = 0
 
-        containerView.layer.cornerRadius = 16
+        containerView.layer.cornerRadius = 14
         containerView.layer.cornerCurve = .continuous
         containerView.clipsToBounds = true
         contentView.addSubview(containerView)
@@ -36,24 +36,24 @@ class BLSettingLineCollectionViewCell: BLMotionCollectionViewCell {
         }
 
         indicatorBar.backgroundColor = BLTheme.accentPink
-        indicatorBar.layer.cornerRadius = 2.5
+        indicatorBar.layer.cornerRadius = 2
         indicatorBar.layer.cornerCurve = .continuous
         containerView.addSubview(indicatorBar)
         indicatorBar.snp.makeConstraints { make in
             make.leading.equalToSuperview().offset(12)
             make.centerY.equalToSuperview()
-            make.width.equalTo(5)
-            make.height.equalTo(30)
+            make.width.equalTo(4)
+            make.height.equalTo(26)
         }
 
         containerView.addSubview(titleLabel)
         titleLabel.snp.makeConstraints { make in
-            make.leading.equalToSuperview().offset(30)
-            make.trailing.equalToSuperview().offset(-20)
+            make.leading.equalToSuperview().offset(28)
+            make.trailing.equalToSuperview().offset(-16)
             make.top.bottom.equalToSuperview().inset(8)
         }
         titleLabel.textAlignment = .left
-        titleLabel.font = UIFont.systemFont(ofSize: 32, weight: .medium)
+        titleLabel.font = UIFont.systemFont(ofSize: 30, weight: .medium)
         titleLabel.lineBreakMode = .byTruncatingTail
 
         updateView(animated: false)
@@ -69,30 +69,31 @@ class BLSettingLineCollectionViewCell: BLMotionCollectionViewCell {
     func updateView(animated: Bool = false) {
         if isFocused {
             containerView.backgroundColor = BLTheme.focusSurface
-            containerView.layer.borderWidth = 1.5
-            containerView.layer.borderColor = BLTheme.accentPink.withAlphaComponent(0.75).cgColor
+            containerView.layer.borderWidth = 0
+            containerView.layer.borderColor = UIColor.clear.cgColor
             titleLabel.textColor = BLTheme.textOnLight
-            titleLabel.font = UIFont.systemFont(ofSize: 32, weight: .semibold)
+            titleLabel.font = UIFont.systemFont(ofSize: 30, weight: .bold)
             indicatorBar.alpha = 1
             indicatorBar.backgroundColor = BLTheme.accentPink
-            layer.shadowColor = BLTheme.accentPink.cgColor
-            layer.shadowOpacity = 0.28
+            layer.shadowColor = UIColor.black.cgColor
+            layer.shadowOpacity = 0.35
             layer.shadowRadius = 18
+            layer.shadowOffset = CGSize(width: 0, height: 10)
         } else if isSelected {
             containerView.backgroundColor = BLTheme.selectedTintFill
-            containerView.layer.borderWidth = 1
-            containerView.layer.borderColor = BLTheme.selectedTintBorder.cgColor
-            titleLabel.textColor = BLTheme.textPrimary
-            titleLabel.font = UIFont.systemFont(ofSize: 32, weight: .semibold)
+            containerView.layer.borderWidth = 0
+            containerView.layer.borderColor = UIColor.clear.cgColor
+            titleLabel.textColor = .white
+            titleLabel.font = UIFont.systemFont(ofSize: 30, weight: .semibold)
             indicatorBar.alpha = 1
             indicatorBar.backgroundColor = BLTheme.accentPink
             layer.shadowOpacity = 0
         } else {
-            containerView.backgroundColor = BLTheme.glassSurface
+            containerView.backgroundColor = .clear
             containerView.layer.borderWidth = 0
             containerView.layer.borderColor = UIColor.clear.cgColor
             titleLabel.textColor = BLTheme.textSecondary
-            titleLabel.font = UIFont.systemFont(ofSize: 32, weight: .medium)
+            titleLabel.font = UIFont.systemFont(ofSize: 30, weight: .medium)
             indicatorBar.alpha = 0
             layer.shadowOpacity = 0
         }
@@ -104,12 +105,12 @@ class BLSettingLineCollectionViewCell: BLMotionCollectionViewCell {
         let item = NSCollectionLayoutItem(layoutSize: itemSize)
 
         let groupSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0),
-                                               heightDimension: .absolute(66))
+                                               heightDimension: .absolute(62))
         let group = NSCollectionLayoutGroup.horizontal(layoutSize: groupSize,
                                                        subitems: [item])
         let section = NSCollectionLayoutSection(group: group)
-        section.interGroupSpacing = 12
-        section.contentInsets = NSDirectionalEdgeInsets(top: 16, leading: 20, bottom: 24, trailing: 20)
+        section.interGroupSpacing = 8
+        section.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 28, trailing: 16)
         let layout = UICollectionViewCompositionalLayout(section: section)
         return layout
     }

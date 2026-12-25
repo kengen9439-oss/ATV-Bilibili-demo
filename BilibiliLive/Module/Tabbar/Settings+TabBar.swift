@@ -30,6 +30,9 @@ extension Settings {
     @UserDefaultCodable("Settings.tabBarPagePlacements", defaultValue: [])
     static var tabBarPagePlacements: [TabBarPagePlacement]
 
+    @UserDefault("Settings.didPromoteHistoryFirst", defaultValue: false)
+    private static var didPromoteHistoryFirst: Bool
+
     // 导航栏
     static var tabBarPages: [TabBarPage] {
         normalizedPlacements.filter { $0.section == .tabBar }.map(\.page)
@@ -42,11 +45,18 @@ extension Settings {
 
     // 初始化
     static func bootstrapTabBarPlacementModelIfNeeded() {
-        if tabBarPagePlacements.isEmpty {
-            tabBarPagePlacements = defaultPlacements
-        } else {
-            tabBarPagePlacements = normalize(tabBarPagePlacements)
+        var placements = tabBarPagePlacements.isEmpty ? defaultPlacements : normalize(tabBarPagePlacements)
+        if !didPromoteHistoryFirst {
+            if let historyIndex = placements.firstIndex(where: { $0.page == .history && $0.section == .personal }),
+               let firstPersonalIndex = placements.firstIndex(where: { $0.section == .personal }),
+               historyIndex != firstPersonalIndex
+            {
+                let item = placements.remove(at: historyIndex)
+                placements.insert(item, at: firstPersonalIndex)
+            }
+            didPromoteHistoryFirst = true
         }
+        tabBarPagePlacements = placements
     }
 
     static func setPlacements(_ placements: [TabBarPagePlacement]) {

@@ -31,15 +31,15 @@ class BLTabBarViewController: UITabBarController, UITabBarControllerDelegate {
         let appearance = UITabBarAppearance()
         appearance.configureWithTransparentBackground()
         appearance.backgroundEffect = UIBlurEffect(style: .dark)
-        appearance.backgroundColor = UIColor(hex: 0x0D111C, alpha: 0.65)
+        appearance.backgroundColor = UIColor(hex: 0x0A0A0D, alpha: 0.72)
         appearance.shadowColor = .clear
 
         let normalAttrs: [NSAttributedString.Key: Any] = [
-            .foregroundColor: BLTheme.textSecondary,
+            .foregroundColor: UIColor(white: 1.0, alpha: 0.62),
             .font: UIFont.systemFont(ofSize: 30, weight: .medium),
         ]
         let selectedAttrs: [NSAttributedString.Key: Any] = [
-            .foregroundColor: BLTheme.accentPink,
+            .foregroundColor: UIColor.white,
             .font: UIFont.systemFont(ofSize: 30, weight: .bold),
         ]
         let focusedAttrs: [NSAttributedString.Key: Any] = [
@@ -54,9 +54,9 @@ class BLTabBarViewController: UITabBarController, UITabBarControllerDelegate {
         ]
         for item in itemAppearances {
             item.normal.titleTextAttributes = normalAttrs
-            item.normal.iconColor = BLTheme.textSecondary
+            item.normal.iconColor = UIColor(white: 1.0, alpha: 0.62)
             item.selected.titleTextAttributes = selectedAttrs
-            item.selected.iconColor = BLTheme.accentPink
+            item.selected.iconColor = .white
             item.focused.titleTextAttributes = focusedAttrs
             item.focused.iconColor = BLTheme.textOnLight
         }

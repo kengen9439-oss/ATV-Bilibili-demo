@@ -15,10 +15,10 @@ enum TabBarPage: String, CaseIterable, Codable {
     case favorite
     case personal
     case search
+    case history
+    case toView
     case followBangumi
     case followUps
-    case toView
-    case history
     case weeklyWatch
     case tvRecommend
 
