@@ -6,13 +6,19 @@
 //
 
 import AVKit
+import SnapKit
 import UIKit
 
 class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
     var onLoadFailure: ((String) -> Void)?
+    var onCompatibilityFallback: ((Int?) -> Void)?
 
     private weak var playerVC: AVPlayerViewController?
+    private weak var containerView: UIView?
     private var playerDelegate: BilibiliVideoResourceLoaderDelegate?
+    private var startupWatchdogTask: Task<Void, Never>?
+    private var fallbackToastView: UIVisualEffectView?
+    private var fallbackToastHideWorkItem: DispatchWorkItem?
     private let playInfo: PlayInfo
     private let playData: PlayerDetailData
     private let reportWatchHistory: Bool
@@ -110,6 +116,88 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
 
     deinit {
         networkLogTimer?.invalidate()
+        startupWatchdogTask?.cancel()
+        fallbackToastHideWorkItem?.cancel()
+    }
+
+    func addViewToPlayerOverlay(container: UIView) {
+        containerView = container
+    }
+
+    private func showFallbackToast(_ text: String) {
+        guard let containerView else { return }
+        if fallbackToastView == nil {
+            let glass = BLTheme.makeGlassView(cornerRadius: 18,
+                                              tint: BLTheme.glassTintHUD,
+                                              borderColor: BLTheme.accentColor.withAlphaComponent(0.65),
+                                              forceDark: true)
+            glass.isUserInteractionEnabled = false
+            glass.alpha = 0
+            let label = UILabel()
+            label.font = .systemFont(ofSize: 25, weight: .semibold)
+            label.textColor = .white
+            label.textAlignment = .center
+            label.tag = 9001
+            glass.contentView.addSubview(label)
+            label.snp.makeConstraints { make in
+                make.edges.equalToSuperview().inset(UIEdgeInsets(top: 14, left: 28, bottom: 14, right: 28))
+            }
+            containerView.addSubview(glass)
+            glass.snp.makeConstraints { make in
+                make.centerX.equalToSuperview()
+                make.top.equalToSuperview().offset(48)
+            }
+            fallbackToastView = glass
+        }
+
+        fallbackToastHideWorkItem?.cancel()
+        fallbackToastView?.layer.borderColor = BLTheme.accentColor.withAlphaComponent(0.65).cgColor
+        (fallbackToastView?.contentView.viewWithTag(9001) as? UILabel)?.text = text
+        fallbackToastView?.isHidden = false
+        UIView.animate(withDuration: 0.18) {
+            self.fallbackToastView?.alpha = 1
+        }
+
+        let workItem = DispatchWorkItem { [weak self] in
+            UIView.animate(withDuration: 0.25, animations: {
+                self?.fallbackToastView?.alpha = 0
+            }, completion: { _ in
+                self?.fallbackToastView?.isHidden = true
+            })
+        }
+        fallbackToastHideWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.6, execute: workItem)
+    }
+
+    private func startStartupWatchdog(generation: Int) {
+        startupWatchdogTask?.cancel()
+        guard reportWatchHistory else { return }
+        startupWatchdogTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            guard let self,
+                  !Task.isCancelled,
+                  self.loadGeneration == generation,
+                  let player = self.playerVC?.player,
+                  !self.isUserPaused
+            else { return }
+            let elapsed = player.currentTime().seconds
+            if player.timeControlStatus == .playing || (elapsed.isFinite && elapsed > 0.2) {
+                return
+            }
+            if !self.hasAttemptedCompatibilityFallback {
+                self.hasAttemptedCompatibilityFallback = true
+                let fallback = self.pickCompatibilityFallback()
+                let fallbackDesc = fallback.streamIndex.map(String.init) ?? "auto"
+                Logger.warn("[player] 起播超过 8 秒未出画面，触发兼容性自动降级 streamIndex=\(fallbackDesc) host=\(fallback.preferredHost ?? "-")")
+                self.showFallbackToast("当前高规格/HDR 流加载超时，已自动切换兼容清晰度")
+                await self.recoverWithCompatibilityFallback(streamIndex: fallback.streamIndex,
+                                                            preferredHost: fallback.preferredHost,
+                                                            reason: "起播等待超过 8 秒未出画面",
+                                                            showToast: false)
+            } else {
+                self.onLoadFailure?("视频加载超时（当前清晰度或 HDR 流可能不兼容），请在清晰度菜单尝试切换至 4K/1080P SDR。")
+            }
+        }
     }
 
     /// 供 DebugPlugin 浮层显示的网络诊断信息
@@ -189,17 +277,26 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
             stream.id <= 120 && !stream.codecs.lowercased().hasPrefix("dvh")
         }
         let pool = sdrPool.isEmpty ? supported : sdrPool
-        let currentQN = currentQualityId ?? 0
+        let activeStreamId: Int
+        if let idx = lastStreamIndex, streams.indices.contains(idx) {
+            activeStreamId = streams[idx].id
+        } else if playerDelegate?.isHDR == true {
+            activeStreamId = 125
+        } else {
+            activeStreamId = currentQualityId ?? 0
+        }
 
-        if currentQN >= 125, let bestSDR = pool.sorted(by: { lhs, rhs in
-            StreamMenuFormatting.isPreferredVODStream(lhsId: lhs.element.id,
-                                                      lhsCodecs: lhs.element.codecs,
-                                                      lhsBandwidth: lhs.element.bandwidth,
-                                                      rhsId: rhs.element.id,
-                                                      rhsCodecs: rhs.element.codecs,
-                                                      rhsBandwidth: rhs.element.bandwidth,
-                                                      preferAvc: true)
-        }).first {
+        if (activeStreamId >= 125 || playerDelegate?.isHDR == true),
+           let bestSDR = pool.sorted(by: { lhs, rhs in
+               StreamMenuFormatting.isPreferredVODStream(lhsId: lhs.element.id,
+                                                         lhsCodecs: lhs.element.codecs,
+                                                         lhsBandwidth: lhs.element.bandwidth,
+                                                         rhsId: rhs.element.id,
+                                                         rhsCodecs: rhs.element.codecs,
+                                                         rhsBandwidth: rhs.element.bandwidth,
+                                                         preferAvc: false)
+           }).first
+        {
             return (bestSDR.offset, altHost)
         }
 
@@ -219,7 +316,14 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
     }
 
     @MainActor
-    private func recoverWithCompatibilityFallback(streamIndex: Int?, preferredHost: String?, reason: String) async {
+    private func recoverWithCompatibilityFallback(streamIndex: Int?,
+                                                  preferredHost: String?,
+                                                  reason: String,
+                                                  showToast: Bool = true) async
+    {
+        if showToast {
+            showFallbackToast("已自动切换至兼容清晰度")
+        }
         let currentTime = playerVC?.player?.currentTime().seconds ?? 0
         if currentTime.isFinite && currentTime > 0 {
             currentPlaybackTime = currentTime
@@ -246,6 +350,7 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
                                 isQualitySwitch: true,
                                 forceTransport: .direct,
                                 forceStandardAudio: true)
+            onCompatibilityFallback?(streamIndex)
             if let newPlayer = playerVC?.player {
                 if currentPlaybackTime > 0 {
                     let tolerance = CMTime(seconds: 1, preferredTimescale: 1)
@@ -291,11 +396,16 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
     }
 
     func playerDidStart(player _: AVPlayer) {
+        startupWatchdogTask?.cancel()
+        startupWatchdogTask = nil
         startNetworkLogging()
         playerDelegate?.prewarmIFrameIndexInBackground()
     }
 
     func playerDidCleanUp(player: AVPlayer) {
+        startupWatchdogTask?.cancel()
+        startupWatchdogTask = nil
+        fallbackToastHideWorkItem?.cancel()
         stopNetworkLogging()
         player.pause()
         player.replaceCurrentItem(with: nil)
@@ -598,11 +708,14 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
     }
 
     private func invalidatePendingLoad(tearingDown: Bool) {
+        startupWatchdogTask?.cancel()
+        startupWatchdogTask = nil
         loadTask?.cancel()
         loadTask = nil
         loadGeneration += 1
         playerDelegate = nil
         if tearingDown {
+            fallbackToastHideWorkItem?.cancel()
             playerVC = nil
         }
     }
@@ -865,5 +978,6 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
             return
         }
         playerVC.player = player
+        startStartupWatchdog(generation: generation)
     }
 }

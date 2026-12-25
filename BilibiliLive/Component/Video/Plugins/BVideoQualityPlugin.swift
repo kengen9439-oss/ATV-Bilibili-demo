@@ -252,6 +252,14 @@ class BVideoQualityPlugin: NSObject, CommonPlayerPlugin {
         return [qualityMenu]
     }
 
+    func syncExternalStreamIndex(_ streamIndex: Int?) {
+        guard let streamIndex, availableQualities.contains(where: { $0.streamIndex == streamIndex }) else { return }
+        isQualityLocked = true
+        currentStreamIndex = streamIndex
+        (playerVC?.parent as? CommonPlayerViewController)?.updateMenus()
+        onActiveQualityBadgeChanged?(currentQualityBadge)
+    }
+
     private func switchQuality(to quality: QualityOption) {
         // 更新状态：标记为手动锁定并立即刷新菜单勾选
         isQualityLocked = true

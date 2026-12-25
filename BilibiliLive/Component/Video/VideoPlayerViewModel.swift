@@ -406,6 +406,9 @@ class VideoPlayerViewModel {
                 await playplugin?.switchQuality(to: qualityId, streamIndex: streamIndex)
             }
         }
+        playplugin.onCompatibilityFallback = { [weak qualitySelector] streamIndex in
+            qualitySelector?.syncExternalStreamIndex(streamIndex)
+        }
 
         plugins.append(qualitySelector)
 

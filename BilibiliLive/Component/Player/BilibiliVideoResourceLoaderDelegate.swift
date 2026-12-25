@@ -126,6 +126,7 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
         hasAudioInMasterListAdded = false
         primaryAudioInfo = nil
         iframeStreamInfo = nil
+        isHDR = false
         proxyAvailable = false
         proxyRegistry.removeAll()
         updateAccelerationText("")
@@ -149,44 +150,83 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
         return Int(Double(average) * 1.5)
     }
 
+    private static func normalizedHLSFrameRate(_ raw: String?) -> String {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return "30"
+        }
+        let parsed: Double?
+        if trimmed.contains("/") {
+            let parts = trimmed.split(separator: "/", omittingEmptySubsequences: true)
+            if parts.count == 2,
+               let num = Double(parts[0]),
+               let den = Double(parts[1]),
+               den > 0
+            {
+                parsed = num / den
+            } else {
+                parsed = nil
+            }
+        } else {
+            parsed = Double(trimmed)
+        }
+        guard let fps = parsed, fps.isFinite, fps > 0 else {
+            return "30"
+        }
+        let clamped = min(max(fps, 1.0), 60.0)
+        if abs(clamped - clamped.rounded()) < 0.02 {
+            return "\(Int(clamped.rounded()))"
+        }
+        return String(format: "%.3f", clamped)
+    }
+
+    private static func clampHEVCLevelIfNeeded(_ codecs: String, maxLevel: Int = 153) -> String {
+        var parts = codecs.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        for idx in parts.indices {
+            let token = parts[idx]
+            if token.hasPrefix("L"), let level = Int(token.dropFirst()), level > maxLevel {
+                parts[idx] = "L\(maxLevel)"
+            }
+        }
+        return parts.joined(separator: ".")
+    }
+
+    private static func normalizedHLSVideoCodec(_ raw: String, isHDR10: Bool) -> (codecs: String, supplemental: String, videoRange: String?) {
+        let lower = raw.lowercased()
+        if lower == "dvh1.08.07" || lower == "dvh1.08.03" || lower == "dvhe.08.07" || lower == "dvhe.08.03" {
+            return ("hvc1.2.4.L153.b0", "\(raw)/db4h", "HLG")
+        }
+        if lower.hasPrefix("dvh1.08") || lower.hasPrefix("dvhe.08") {
+            return ("hvc1.2.4.L153.b0", "\(raw)/db1p", "PQ")
+        }
+        if lower.hasPrefix("dvh1.05") || lower.hasPrefix("dvhe.05") {
+            return (raw, "", "PQ")
+        }
+        if lower.hasPrefix("hev1.") || lower.hasPrefix("hvc1.") {
+            var normalized = clampHEVCLevelIfNeeded(raw, maxLevel: 153)
+            if isHDR10, normalized.lowercased().hasPrefix("hev1.") {
+                normalized = "hvc1." + normalized.dropFirst(5)
+            }
+            return (normalized, "", isHDR10 ? "PQ" : "SDR")
+        }
+        return (raw, "", isHDR10 ? "PQ" : "SDR")
+    }
+
     private func addVideoPlayBackInfo(info: VideoPlayURLInfo.DashInfo.DashMediaInfo, url: String, duration: Int) {
         // 黑名单已经在 setBilibili 中过滤了，这里不需要再检查
         let subtitlePlaceHolder = hasSubtitle ? ",SUBTITLES=\"subs\"" : ""
         let isDolby = info.id == MediaQualityEnum.quality_hdr_dolby.qn
         let isHDR10 = info.id == 125
-        // hdr 10 formate exp: hev1.2.4.L156.90
-        //  Codec.Profile.Flags.TierLevel.Constraints
         let isHDR = isDolby || isHDR10
         if isHDR {
             self.isHDR = true
         }
-        var videoRange = isHDR ? "HLG" : "SDR"
-        var codecs = info.codecs
-        var supplementCodesc = ""
-        // TODO: Need update all codecs with https://developer.apple.com/documentation/http_live_streaming/http_live_streaming_hls_authoring_specification_for_apple_devices/hls_authoring_specification_for_apple_devices_appendixes
-        var framerate = info.frame_rate ?? "25"
-        if isHDR10 {
-            videoRange = "PQ"
-            if let value = Double(framerate), value <= 30 {} else {
-                framerate = "30"
-            }
-        }
-        if codecs == "dvh1.08.07" || codecs == "dvh1.08.03" {
-            supplementCodesc = codecs + "/db4h"
-            codecs = "hvc1.2.4.L153.b0"
-            videoRange = "HLG"
-        } else if codecs == "dvh1.08.06" {
-            supplementCodesc = codecs + "/db1p"
-            codecs = "hvc1.2.4.L150"
-            videoRange = "PQ"
-        } else if codecs.hasPrefix("dvh1.05") {
-            videoRange = "PQ"
-        } else if isHDR {
-            Logger.warn("unknown hdr codecs: \(codecs)")
-        }
-
-        if let value = Double(framerate), value >= 60 {
-            framerate = "60"
+        let normalized = Self.normalizedHLSVideoCodec(info.codecs, isHDR10: isHDR10)
+        let codecs = normalized.codecs
+        var supplementCodesc = normalized.supplemental
+        let videoRange = normalized.videoRange ?? (isHDR ? "HLG" : "SDR")
+        let framerate = Self.normalizedHLSFrameRate(info.frame_rate)
+        if isHDR && supplementCodesc.isEmpty && !info.codecs.lowercased().hasPrefix("hvc1") && !info.codecs.lowercased().hasPrefix("hev1") && !info.codecs.lowercased().hasPrefix("dvh1.05") && !info.codecs.lowercased().hasPrefix("dvhe.05") {
+            Logger.warn("unknown hdr codecs: \(info.codecs)")
         }
 
         if supplementCodesc.count > 0 {
@@ -631,9 +671,9 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
             }
         }
 
-        // 轻量级拖动进度条预览图：选用低码率 AVC 小流（<= 2.5Mbps）并声明 #EXT-X-I-FRAMES-ONLY，
-        // 在后台异步预热索引，既不拖慢起播也不浪费带宽。
-        if enableIFrameThumbnails {
+        // 轻量级拖动进度条预览图：仅在非 HDR 流上启用，选用低码率 AVC 小流（<= 2.5Mbps）并声明 #EXT-X-I-FRAMES-ONLY，
+        // 避免 HDR 播放列表异常时 tvOS 回退到低清关键帧造成画面模糊跳帧。
+        if enableIFrameThumbnails && !isHDR {
             let candidates = info.dash.video.filter {
                 !$0.codecs.lowercased().hasPrefix("av01") &&
                     $0.bandwidth > 0 &&
