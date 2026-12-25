@@ -65,6 +65,11 @@ actor PlayContextCache {
         _ = try? await context(for: playInfo, mode: mode)
     }
 
+    private func fetchPlayerInfoIfNeeded(mode: PlayContextMode, aid: Int, cid: Int) async -> PlayerInfo? {
+        guard mode != .preview else { return nil }
+        return try? await WebRequest.requestPlayerInfo(aid: aid, cid: cid)
+    }
+
     func context(for playInfo: PlayInfo, mode: PlayContextMode) async throws -> PlayContextSnapshot {
         let resolvedPlayInfo = try await PlayInfoResolver.resolve(playInfo)
         let entryKey = PlayContextEntryKey(contextKey: resolvedPlayInfo.contextKey, mode: mode)
@@ -93,7 +98,7 @@ actor PlayContextCache {
             try Task.checkCancellation()
             let cid = resolvedPlayInfo.cid ?? 0
             async let detailReq = mode.includeDetail ? (try? WebRequest.requestDetailVideo(aid: resolvedPlayInfo.aid)) : nil
-            async let playerInfoReq: PlayerInfo? = try? WebRequest.requestPlayerInfo(aid: resolvedPlayInfo.aid, cid: cid)
+            async let playerInfoReq = self.fetchPlayerInfoIfNeeded(mode: mode, aid: resolvedPlayInfo.aid, cid: cid)
 
             let playURLInfo: VideoPlayURLInfo
             if resolvedPlayInfo.isBangumi {

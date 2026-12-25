@@ -132,6 +132,22 @@ class CommonPlayerViewController: UIViewController {
         playerVC.transportBarCustomMenuItems = menus
     }
 
+    var isPlaybackReady: Bool {
+        hasShownFirstPlayback
+    }
+
+    func pausePlayback() {
+        autoPlayWhenReady = false
+        playerVC.player?.pause()
+        playerVC.player?.isMuted = true
+    }
+
+    func resumePlayback(muted: Bool = false) {
+        autoPlayWhenReady = true
+        playerVC.player?.isMuted = muted
+        playerVC.player?.play()
+    }
+
     func stopPlayback() {
         cleanUpPlayerOnExit(force: true)
     }

@@ -183,7 +183,7 @@ class FeedCollectionViewController: UIViewController {
             widthDimension: .fractionalWidth(style.fractionalWidth),
             heightDimension: heightDimension
         ))
-        let hSpacing: CGFloat = style == .large ? 20 : 14
+        let hSpacing: CGFloat = style == .large ? 22 : 16
         item.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: hSpacing, bottom: 0, trailing: hSpacing)
         let group = NSCollectionLayoutGroup.horizontal(
             layoutSize: NSCollectionLayoutSize(
@@ -194,11 +194,11 @@ class FeedCollectionViewController: UIViewController {
             count: style.feedColCount
         )
         let section = NSCollectionLayoutSection(group: group)
-        section.interGroupSpacing = style == .large ? 28 : 22
+        section.interGroupSpacing = style == .large ? 38 : 32
         if style == .sideBar {
-            section.contentInsets = NSDirectionalEdgeInsets(top: 16, leading: 10, bottom: 36, trailing: 40)
+            section.contentInsets = NSDirectionalEdgeInsets(top: 36, leading: 16, bottom: 44, trailing: 40)
         } else {
-            section.contentInsets = NSDirectionalEdgeInsets(top: 16, leading: 36, bottom: 36, trailing: 36)
+            section.contentInsets = NSDirectionalEdgeInsets(top: 36, leading: 36, bottom: 44, trailing: 36)
         }
 
         if showHeader {

@@ -337,10 +337,10 @@ class VideoPlayerViewModel {
         let playplugin = BVideoPlayPlugin(playInfo: playInfo,
                                           detailData: data,
                                           reportWatchHistory: playMode != .preview,
-                                          minimizeStalling: true,
+                                          minimizeStalling: playMode != .preview,
                                           isMuted: playMode == .preview && previewMuted,
                                           mediaWarmupManager: playMode != .preview ? mediaWarmupManager : nil,
-                                          preferredForwardBufferDuration: playMode == .preview ? 4 : 8)
+                                          preferredForwardBufferDuration: playMode == .preview ? 2.5 : 8)
         playplugin.onLoadFailure = { [weak self] message in
             self?.loadResult.send(.failure(message))
         }

@@ -831,6 +831,7 @@ class RelatedVideoCell: BLMotionCollectionViewCell {
     let imageView = UIImageView()
     override func setup() {
         super.setup()
+        scaleFactor = 1.06
         contentView.addSubview(imageView)
         contentView.addSubview(titleLabel)
         imageView.snp.makeConstraints { make in

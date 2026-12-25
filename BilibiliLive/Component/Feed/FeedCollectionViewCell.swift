@@ -23,6 +23,7 @@ class FeedCollectionViewCell: BLMotionCollectionViewCell {
 
     override func setup() {
         super.setup()
+        scaleFactor = 1.06
         let longpress = UILongPressGestureRecognizer(target: self, action: #selector(actionLongPress(sender:)))
         addGestureRecognizer(longpress)
 

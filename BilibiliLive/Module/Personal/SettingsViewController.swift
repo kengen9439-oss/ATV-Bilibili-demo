@@ -216,6 +216,9 @@ class SettingsViewController: UIViewController {
                 Toggle(title: "使用沉浸式浏览模式",
                        setting: Settings.recommendFeedFlowEnabled,
                        onChange: Settings.recommendFeedFlowEnabled.toggle())
+                Toggle(title: "推荐页自动视频预览",
+                       setting: Settings.recommendAutoPreviewEnabled,
+                       onChange: Settings.recommendAutoPreviewEnabled.toggle())
                 Actions(title: "沉浸式视频时长上限", message: "用于筛选沉浸式推荐中的短视频",
                         current: Settings.featuredDurationLimit.title,
                         options: FeaturedDurationLimit.allCases,

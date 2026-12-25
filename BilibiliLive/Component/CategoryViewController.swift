@@ -17,7 +17,7 @@ class CategoryViewController: UIViewController, BLTabBarContentVCProtocol {
 
     private let dividerView: UIView = {
         let view = UIView()
-        view.backgroundColor = UIColor(white: 1.0, alpha: 0.08)
+        view.backgroundColor = BLTheme.hairlineBorder
         return view
     }()
 

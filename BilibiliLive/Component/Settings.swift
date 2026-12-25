@@ -164,6 +164,9 @@ enum Settings {
     @UserDefault("Settings.recommendFeedFlowEnabled", defaultValue: false)
     static var recommendFeedFlowEnabled: Bool
 
+    @UserDefault("Settings.recommendAutoPreviewEnabled", defaultValue: true)
+    static var recommendAutoPreviewEnabled: Bool
+
     @UserDefault("Settings.featuredContentSafetyFilterEnabled", defaultValue: true)
     static var featuredContentSafetyFilterEnabled: Bool
 

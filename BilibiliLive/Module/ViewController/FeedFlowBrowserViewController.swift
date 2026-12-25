@@ -9,13 +9,15 @@ import SnapKit
 import UIKit
 
 class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol {
-    private let preloadDelayNs: UInt64 = 1_000_000_000
+    private let preloadDelayNs: UInt64 = 300_000_000
+    private let maxPreviewPoolCount = 3
     private let dataSource: FeedFlowDataSource
 
     private var items = [FeedFlowItem]()
     private var focusedIndex = 0
     private var isLoading = false
     private var previewTask: Task<Void, Never>?
+    private var neighborPrefetchTask: Task<Void, Never>?
     private var playbackWarmupTask: Task<Void, Never>?
     private var dataLoadTask: Task<Void, Never>?
     private var loadMoreTask: Task<[FeedFlowItem], Error>?
@@ -29,6 +31,8 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
     private var lastReloadDate = Date.distantPast
 
     private var previewController: VideoPlayerViewController?
+    private var previewPool = [String: VideoPlayerViewController]()
+    private var previewPoolOrder = [String]()
 
     private lazy var listCollectionView: UICollectionView = {
         let layout = UICollectionViewCompositionalLayout { _, _ in
@@ -174,6 +178,7 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
     deinit {
         NotificationCenter.default.removeObserver(self)
         previewTask?.cancel()
+        neighborPrefetchTask?.cancel()
         playbackWarmupTask?.cancel()
         dataLoadTask?.cancel()
         loadMoreTask?.cancel()
@@ -214,6 +219,7 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
         loadGeneration += 1
         let generation = loadGeneration
         dataLoadTask?.cancel()
+        neighborPrefetchTask?.cancel()
         loadMoreTask?.cancel()
         loadMoreTask = nil
         isLoading = false
@@ -486,24 +492,40 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
     private func schedulePreview(for item: FeedFlowItem) {
         previewTask?.cancel()
         playbackWarmupTask?.cancel()
-        Task { [mediaWarmupManager] in
-            await mediaWarmupManager.cancelAll()
-        }
-        removePreviewController()
-        restorePreviewPlaceholder(animated: false)
+        deactivateCurrentPreview()
         updatePreviewTexts(with: item)
-        previewLoadingView.startAnimating()
         emptyStateLabel.isHidden = true
+
+        guard Settings.recommendAutoPreviewEnabled else {
+            previewLoadingView.stopAnimating()
+            previewPlaceholderView.alpha = 1
+            return
+        }
+
+        if let pooled = previewPool[item.identityKey] {
+            touchPreviewPoolKey(item.identityKey)
+            previewController = pooled
+            previewHostView.bringSubviewToFront(pooled.view)
+            pooled.view.isHidden = false
+            pooled.resumePlayback(muted: false)
+            if pooled.isPlaybackReady {
+                revealPreviewPlaybackStarted(controller: pooled)
+            } else {
+                previewPlaceholderView.alpha = 1
+                pooled.view.alpha = 0
+                previewLoadingView.startAnimating()
+            }
+            prefetchNeighborsInBackground(around: focusedIndex)
+            return
+        }
+
+        restorePreviewPlaceholder(animated: false)
+        previewLoadingView.startAnimating()
         previewTask = Task { [weak self] in
             guard let self else { return }
             try? await Task.sleep(nanoseconds: preloadDelayNs)
             guard !Task.isCancelled else { return }
             await playContextCache.preload(playInfo: item.playInfo, mode: .preview)
-            let neighboringItems = self.neighborPlayInfos(around: self.focusedIndex)
-            for neighbor in neighboringItems {
-                await playContextCache.preload(playInfo: neighbor, mode: .preview)
-            }
-            await playContextCache.trim(keeping: neighboringItems)
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard !Task.isCancelled,
@@ -515,18 +537,22 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
                       self.items[self.focusedIndex] == item
                 else { return }
                 self.installPreviewController(for: item)
+                self.prefetchNeighborsInBackground(around: self.focusedIndex)
             }
         }
     }
 
     private func installPreviewController(for item: FeedFlowItem) {
-        removePreviewController()
+        deactivateCurrentPreview()
         let controller = VideoPlayerViewController(playInfo: item.playInfo,
                                                    playMode: .preview,
                                                    playContextCache: playContextCache,
                                                    previewMuted: false)
         controller.onLoadFailure = { [weak self, weak controller] _ in
-            guard let self, let controller, self.previewController === controller else { return }
+            guard let self, let controller else { return }
+            let isCurrent = self.previewController === controller
+            self.removePooledPreview(for: item.identityKey)
+            guard isCurrent else { return }
             self.previewLoadingView.stopAnimating()
             self.previewHintLabel.text = "预览加载失败，按确认键可直接进入播放"
             self.restorePreviewPlaceholder(animated: false)
@@ -541,6 +567,7 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
         }
         addChild(controller)
         controller.view.alpha = 0
+        controller.view.isHidden = false
         previewHostView.addSubview(controller.view)
         controller.view.snp.makeConstraints { make in
             make.edges.equalToSuperview()
@@ -548,23 +575,101 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
         controller.didMove(toParent: self)
         controller.view.isUserInteractionEnabled = false
         previewController = controller
+        previewPool[item.identityKey] = controller
+        touchPreviewPoolKey(item.identityKey)
+        evictOverflowPreviewControllers(keeping: item.identityKey)
     }
 
-    private func removePreviewController() {
-        previewController?.onPlaybackStarted = nil
-        previewController?.onLoadFailure = nil
-        previewController?.stopPlayback()
-        previewController?.willMove(toParent: nil)
-        previewController?.view.removeFromSuperview()
-        previewController?.removeFromParent()
+    private func deactivateCurrentPreview() {
+        guard let current = previewController else { return }
+        current.pausePlayback()
+        current.view.alpha = 0
+        current.view.isHidden = true
         previewController = nil
+    }
+
+    private func touchPreviewPoolKey(_ key: String) {
+        previewPoolOrder.removeAll { $0 == key }
+        previewPoolOrder.append(key)
+    }
+
+    private func destroyPreviewController(_ controller: VideoPlayerViewController) {
+        controller.onPlaybackStarted = nil
+        controller.onLoadFailure = nil
+        controller.stopPlayback()
+        controller.willMove(toParent: nil)
+        controller.view.removeFromSuperview()
+        controller.removeFromParent()
+    }
+
+    private func evictOverflowPreviewControllers(keeping activeKey: String) {
+        while previewPoolOrder.count > maxPreviewPoolCount {
+            guard let oldestIndex = previewPoolOrder.firstIndex(where: { $0 != activeKey }) else { break }
+            let oldestKey = previewPoolOrder.remove(at: oldestIndex)
+            if let oldController = previewPool.removeValue(forKey: oldestKey) {
+                destroyPreviewController(oldController)
+            }
+        }
+    }
+
+    private func removePooledPreview(for key: String) {
+        previewPoolOrder.removeAll { $0 == key }
+        if let controller = previewPool.removeValue(forKey: key) {
+            if previewController === controller {
+                previewController = nil
+            }
+            destroyPreviewController(controller)
+        }
+    }
+
+    private func clearPreviewPool() {
+        let active = previewController
+        previewController = nil
+        var destroyed = Set<ObjectIdentifier>()
+        for controller in previewPool.values {
+            let id = ObjectIdentifier(controller)
+            guard destroyed.insert(id).inserted else { continue }
+            destroyPreviewController(controller)
+        }
+        if let active, destroyed.insert(ObjectIdentifier(active)).inserted {
+            destroyPreviewController(active)
+        }
+        previewPool.removeAll()
+        previewPoolOrder.removeAll()
+    }
+
+    private func prefetchNeighborsInBackground(around index: Int) {
+        neighborPrefetchTask?.cancel()
+        var targets = [PlayInfo]()
+        if items.indices.contains(index + 1) {
+            targets.append(items[index + 1].playInfo)
+        }
+        if items.indices.contains(index - 1) {
+            targets.append(items[index - 1].playInfo)
+        }
+        let keepInfos = neighborPlayInfos(around: index, radius: 2)
+        guard !targets.isEmpty else { return }
+        neighborPrefetchTask = Task.detached(priority: .utility) { [playContextCache] in
+            await withTaskGroup(of: Void.self) { group in
+                for info in targets {
+                    group.addTask {
+                        guard !Task.isCancelled else { return }
+                        await playContextCache.preload(playInfo: info, mode: .preview)
+                    }
+                }
+            }
+            guard !Task.isCancelled else { return }
+            await playContextCache.trim(keeping: keepInfos)
+        }
     }
 
     private func suspendPreview(cancelWarmups: Bool = true) {
         previewTask?.cancel()
         previewTask = nil
+        neighborPrefetchTask?.cancel()
+        neighborPrefetchTask = nil
         previewLoadingView.stopAnimating()
-        removePreviewController()
+        clearPreviewPool()
         restorePreviewPlaceholder(animated: false)
         if cancelWarmups {
             playbackWarmupTask?.cancel()
@@ -592,9 +697,9 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
         }
     }
 
-    private func neighborPlayInfos(around index: Int) -> [PlayInfo] {
-        let lower = max(0, index - 1)
-        let upper = min(items.count - 1, index + 1)
+    private func neighborPlayInfos(around index: Int, radius: Int = 1) -> [PlayInfo] {
+        let lower = max(0, index - radius)
+        let upper = min(items.count - 1, index + radius)
         guard !items.isEmpty, lower <= upper else { return [] }
         return Array(items[lower...upper]).map(\.playInfo)
     }
