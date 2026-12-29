@@ -37,22 +37,30 @@ open class DanmakuCell: UIView {
     public var displayAsync = true {
         didSet {
             guard let layer = layer as? DanmakuAsyncLayer else { return }
-            layer.displayAsync = oldValue
+            layer.displayAsync = displayAsync
         }
     }
 }
 
 extension DanmakuCell {
     var realFrame: CGRect {
-        if layer.presentation() != nil {
-            return layer.presentation()!.frame
-        } else {
-            return frame
-        }
+        return layer.presentation()?.frame ?? frame
+    }
+
+    func removeFromTrack() {
+        layer.removeAllAnimations()
+        (layer as? DanmakuAsyncLayer)?.cancelPendingDisplay()
+        layer.contents = nil
+        isHidden = true
+        removeFromSuperview()
+        model = nil
     }
 
     func setupLayer() {
         guard let layer = layer as? DanmakuAsyncLayer else { return }
+        #if os(tvOS)
+        contentScaleFactor = 1.0
+        #endif
 
         layer.willDisplay = { [weak self] layer in
             guard let strongSelf = self else { return }

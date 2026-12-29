@@ -27,6 +27,17 @@ class DebugPlugin: NSObject, CommonPlayerPlugin {
         self.player = player
     }
 
+    func playerWillCleanUp(playerVC: AVPlayerViewController) {
+        stopDebug()
+        player = nil
+        containerView = nil
+    }
+
+    func playerDidCleanUp(player: AVPlayer) {
+        stopDebug()
+        self.player = nil
+    }
+
     func addMenuItems(current: inout [UIMenuElement]) -> [UIMenuElement] {
         let debugEnableImage = UIImage(systemName: "terminal.fill")
         let debugDisableImage = UIImage(systemName: "terminal")
@@ -59,6 +70,7 @@ class DebugPlugin: NSObject, CommonPlayerPlugin {
     }
 
     private func startDebug() {
+        guard let containerView else { return }
         if debugContainer == nil {
             let glass = BLTheme.makeGlassView(cornerRadius: 16,
                                               tint: BLTheme.glassTintHUD,
@@ -74,7 +86,7 @@ class DebugPlugin: NSObject, CommonPlayerPlugin {
             label.snp.makeConstraints { make in
                 make.edges.equalToSuperview().inset(18)
             }
-            containerView?.addSubview(glass)
+            containerView.addSubview(glass)
             glass.snp.makeConstraints { make in
                 make.top.equalToSuperview().offset(18)
                 make.right.equalToSuperview().offset(-18)
@@ -83,7 +95,6 @@ class DebugPlugin: NSObject, CommonPlayerPlugin {
             debugContainer = glass
             debugView = label
         }
-        debugContainer?.isHidden = false
         debugTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             let info = self?.fetchDebugInfo()
             self?.debugView?.text = info
@@ -93,7 +104,9 @@ class DebugPlugin: NSObject, CommonPlayerPlugin {
     private func stopDebug() {
         debugTimer?.invalidate()
         debugTimer = nil
-        debugContainer?.isHidden = true
+        debugContainer?.removeFromSuperview()
+        debugContainer = nil
+        debugView = nil
     }
 
     private func fetchDebugInfo() -> String {

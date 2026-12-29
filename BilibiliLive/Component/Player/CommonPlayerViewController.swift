@@ -14,6 +14,9 @@ class CommonPlayerViewController: UIViewController {
     private var observations = Set<NSKeyValueObservation>()
     private var rateObserver: NSKeyValueObservation?
     private var statusObserver: NSKeyValueObservation?
+    private var readyHandledItemID: ObjectIdentifier?
+    private var failedHandledItemID: ObjectIdentifier?
+    private var didNotifyPlaying = false
     private var timeControlStatusObserver: NSKeyValueObservation?
     private var playToEndObserver: Any?
     private var playbackStalledObserver: Any?
@@ -32,6 +35,7 @@ class CommonPlayerViewController: UIViewController {
 
     /// 新 AVPlayerItem ready 后是否自动 play。换 CDN host 等场景可临时关掉，由调用方按用户暂停状态决定是否续播。
     var autoPlayWhenReady = true
+    private(set) var isPlaybackSuspended = false
     var showsPlaybackControls = true
     var allowsPictureInPicturePlayback = true
 
@@ -98,12 +102,16 @@ class CommonPlayerViewController: UIViewController {
 
     func removeAllPlugins() {
         guard !activePlugins.isEmpty else { return }
+        cleanUpObserver()
         activePlugins.forEach { $0.playerWillCleanUp(playerVC: playerVC) }
         if let player = playerVC.player {
             Logger.debug("removeAllPlugins: clean up player: \(player)")
             activePlugins.forEach { $0.playerDidCleanUp(player: player) }
         }
         activePlugins.removeAll()
+        // Detach before installing the next video's plugins. They must never
+        // receive cleanup (or save progress) for the previous video.
+        playerVC.player = nil
     }
 
     func playerWillStart(player: AVPlayer) {}
@@ -137,15 +145,18 @@ class CommonPlayerViewController: UIViewController {
     }
 
     func pausePlayback() {
-        autoPlayWhenReady = false
+        isPlaybackSuspended = true
         playerVC.player?.pause()
         playerVC.player?.isMuted = true
     }
 
     func resumePlayback(muted: Bool = false) {
-        autoPlayWhenReady = true
+        isPlaybackSuspended = false
         playerVC.player?.isMuted = muted
-        playerVC.player?.play()
+        if autoPlayWhenReady, let item = playerVC.player?.currentItem,
+           readyHandledItemID == ObjectIdentifier(item) {
+            playerVC.player?.play()
+        }
     }
 
     func stopPlayback() {
@@ -215,16 +226,22 @@ class CommonPlayerViewController: UIViewController {
     }
 
     private func hideInitialLoadingOverlay() {
-        guard let overlay = initialLoadingOverlay, !overlay.isHidden else { return }
+        guard let overlay = initialLoadingOverlay, overlay.alpha > 0 else { return }
         initialLoadingSpinner?.stopAnimating()
         UIView.animate(withDuration: 0.2, animations: {
             overlay.alpha = 0
-        }, completion: { _ in
-            overlay.isHidden = true
+        }, completion: { [weak self] _ in
+            overlay.removeFromSuperview()
+            guard let self, self.initialLoadingOverlay === overlay else { return }
+            self.initialLoadingOverlay = nil
+            self.initialLoadingSpinner = nil
         })
     }
 
     private func cleanUpObserver() {
+        readyHandledItemID = nil
+        failedHandledItemID = nil
+        didNotifyPlaying = false
         rateObserver = nil
         statusObserver = nil
         timeControlStatusObserver = nil
@@ -241,21 +258,22 @@ class CommonPlayerViewController: UIViewController {
 
 extension CommonPlayerViewController {
     private func playerDidChange(player: AVPlayer?) {
+        cleanUpObserver()
         if let player {
             activePlugins.forEach { $0.playerDidChange(player: player) }
-            rateObserver = player.observe(\.rate, options: [.old, .new]) {
-                [weak self] _player, obs in
+            rateObserver = player.observe(\.rate, options: [.new]) {
+                [weak self] observedPlayer, _ in
                 DispatchQueue.main.async { [weak self] in
-                    self?.playerRateDidChange(player: player)
+                    guard let self, self.playerVC.player === observedPlayer else { return }
+                    self.playerRateDidChange(player: observedPlayer)
                 }
             }
             timeControlStatusObserver = player.observe(\.timeControlStatus, options: [.initial, .new]) {
                 [weak self] observedPlayer, _ in
                 DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
+                    guard let self, self.playerVC.player === observedPlayer else { return }
                     if observedPlayer.timeControlStatus == .playing {
-                        self.hasShownFirstPlayback = true
-                        self.hideInitialLoadingOverlay()
+                        self.playerRateDidChange(player: observedPlayer)
                     }
                 }
             }
@@ -263,18 +281,21 @@ extension CommonPlayerViewController {
                 observePlayerItem(playItem)
             }
             updateMenus()
-        } else {
-            cleanUpObserver()
         }
     }
 
     private func playerRateDidChange(player: AVPlayer) {
-        if player.rate > 0 {
+        // A requested rate can be nonzero while AVPlayer is still buffering.
+        // Only actual playback may disarm a startup watchdog.
+        if player.timeControlStatus == .playing {
+            guard !didNotifyPlaying else { return }
+            didNotifyPlaying = true
             hasShownFirstPlayback = true
             hideInitialLoadingOverlay()
             activePlugins.forEach { $0.playerDidStart(player: player) }
             playerDidStart(player: player)
         } else if player.rate == 0 {
+            didNotifyPlaying = false
             if !isEnd {
                 activePlugins.forEach { $0.playerDidPause(player: player) }
             }
@@ -282,32 +303,54 @@ extension CommonPlayerViewController {
     }
 
     private func observePlayerItem(_ playerItem: AVPlayerItem) {
+        readyHandledItemID = nil
+        failedHandledItemID = nil
         // An item can already be ready when its player is installed (for example,
         // after preroll). Observe its current state as well as later changes.
         statusObserver = playerItem.observe(\.status, options: [.initial, .new, .old]) {
             [weak self] item, _ in
-            guard let self, let player = playerVC.player, player.currentItem === item else { return }
-            switch item.status {
-            case .readyToPlay:
-                isEnd = false
-                activePlugins.forEach { $0.playerWillStart(player: player) }
-                playerWillStart(player: player)
-                if autoPlayWhenReady {
-                    player.play()
+            let handleStatus = { [weak self] in
+                guard let self, let player = self.playerVC.player, player.currentItem === item else { return }
+                let vod = self.activePlugins.compactMap { $0 as? BVideoPlayPlugin }.first
+                guard vod?.isReplacingPlayer != true else { return }
+                let id = ObjectIdentifier(item)
+                switch item.status {
+                case .readyToPlay:
+                    guard self.readyHandledItemID != id else { return }
+                    self.readyHandledItemID = id
+                    self.isEnd = false
+                    self.activePlugins.forEach { $0.playerWillStart(player: player) }
+                    self.playerWillStart(player: player)
+                    if self.autoPlayWhenReady, !self.isPlaybackSuspended,
+                       self.playerVC.player === player, player.currentItem === item {
+                        player.play()
+                    }
+                case .failed:
+                    guard self.failedHandledItemID != id else { return }
+                    self.failedHandledItemID = id
+                    self.hideInitialLoadingOverlay()
+                    self.activePlugins.forEach { $0.playerDidFail(player: player) }
+                    // VOD reports terminal errors via onLoadFailure. A simultaneous
+                    // feed retry would discard the plugin's CDN/codec recovery.
+                    if vod == nil {
+                        self.playerDidFail(player: player)
+                    }
+                default:
+                    break
                 }
-            case .failed:
-                hideInitialLoadingOverlay()
-                activePlugins.forEach { $0.playerDidFail(player: player) }
-                playerDidFail(player: player)
-            default:
-                break
+            }
+            if Thread.isMainThread {
+                handleStatus()
+            } else {
+                DispatchQueue.main.async(execute: handleStatus)
             }
         }
         if let playToEndObserver {
             NotificationCenter.default.removeObserver(playToEndObserver)
         }
         playToEndObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: playerItem, queue: .main) { [weak self] note in
-            guard let self, let player = playerVC.player else { return }
+            guard let self, let item = note.object as? AVPlayerItem,
+                  let player = playerVC.player, player.currentItem === item else { return }
             isEnd = true
             activePlugins.forEach { $0.playerDidEnd(player: player) }
             playerDidEnd(player: player)
@@ -315,9 +358,11 @@ extension CommonPlayerViewController {
         if let playbackStalledObserver {
             NotificationCenter.default.removeObserver(playbackStalledObserver)
         }
-        playbackStalledObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemPlaybackStalled, object: playerItem, queue: .main) { [weak self] _ in
-            guard let self, let player = playerVC.player else { return }
+        playbackStalledObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemPlaybackStalled, object: playerItem, queue: .main) { [weak self] note in
+            guard let self, let item = note.object as? AVPlayerItem,
+                  let player = playerVC.player, player.currentItem === item else { return }
             activePlugins.forEach { $0.playerDidStall(player: player) }
+            guard !activePlugins.contains(where: { ($0 as? BVideoPlayPlugin)?.isStartingPlayback == true }) else { return }
             playerDidStall(player: player)
         }
     }

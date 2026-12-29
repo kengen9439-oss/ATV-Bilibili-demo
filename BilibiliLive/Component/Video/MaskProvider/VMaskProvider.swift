@@ -9,10 +9,11 @@ import AVFoundation
 import UIKit
 import Vision
 
-class VMaskProvider: MaskProvider {
-    let queue = DispatchQueue(label: "bodydetect")
-    weak var videoOutput: AVPlayerItemVideoOutput?
-    var processing = false
+class VMaskProvider: PlaybackMaskProvider {
+    private let queue = DispatchQueue(label: "bodydetect", qos: .utility)
+    private weak var videoOutput: AVPlayerItemVideoOutput?
+    private var processing = false
+    private var generation = 0
     lazy var context: CIContext = .init(options: [.useSoftwareRenderer: false,
                                                   .cacheIntermediates: false,
                                                   .name: "vn"])
@@ -25,28 +26,23 @@ class VMaskProvider: MaskProvider {
         return segmentation
     }()
 
-    var videoSize: CGSize?
-    lazy var layer = CALayer()
-    lazy var maskLayer = CALayer()
+    private var videoSize: CGSize?
+    private lazy var layer = CALayer()
+    private lazy var maskLayer = CALayer()
 
-    func getMask(for time: CMTime, frame: CGRect, onGet: @escaping (CALayer) -> Void) {
-        guard !processing else {
-            Logger.debug("drop frame")
-            return
-        }
-        guard let videoOutput else {
-            return
-        }
-        processing = true
-        guard videoOutput.hasNewPixelBuffer(forItemTime: time),
+    func getMaskIfAvailable(for time: CMTime, frame: CGRect, onGet: @escaping (CALayer?) -> Void) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard !processing else { return }
+        guard let videoOutput, videoOutput.hasNewPixelBuffer(forItemTime: time),
               let pixelBuffer = videoOutput.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil)
         else {
-            Logger.debug("no video buff")
-            processing = false
+            onGet(nil)
             return
         }
 
-        if videoSize == nil {
+        if videoSize == nil || layer.frame != frame {
+            layer.sublayers = nil
+            layer.frame = frame
             let width = CGFloat(CVPixelBufferGetWidth(pixelBuffer))
             let height = CGFloat(CVPixelBufferGetHeight(pixelBuffer))
 
@@ -76,18 +72,30 @@ class VMaskProvider: MaskProvider {
             }).forEach { layer.insertSublayer($0, at: 0) }
         }
 
+        guard let videoSize else { onGet(nil); return }
+        processing = true
+        let requestGeneration = generation
         let ciImage = CIImage(cvImageBuffer: pixelBuffer)
-        queue.async {
-            guard let image = self.bodyDetect(buffer: ciImage, videoSize: self.videoSize!) else {
+        queue.async { [weak self] in
+            let image = self?.bodyDetect(buffer: ciImage, videoSize: videoSize)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.generation == requestGeneration else { return }
                 self.processing = false
-                return
-            }
-            DispatchQueue.main.async {
                 self.maskLayer.contents = image
-                self.layer.frame = frame
-                onGet(self.layer)
-                self.processing = false
+                onGet(image == nil ? nil : self.layer)
             }
+        }
+    }
+
+    func cancel() {
+        dispatchPrecondition(condition: .onQueue(.main))
+        generation &+= 1
+        processing = false
+        videoOutput = nil
+        if videoSize != nil {
+            maskLayer.contents = nil
+            layer.sublayers = nil
+            videoSize = nil
         }
     }
 
@@ -96,6 +104,7 @@ class VMaskProvider: MaskProvider {
     }
 
     func setVideoOutout(ouput: AVPlayerItemVideoOutput) {
+        cancel()
         videoOutput = ouput
     }
 

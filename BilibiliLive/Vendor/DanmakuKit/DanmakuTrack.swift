@@ -7,8 +7,6 @@
 
 import UIKit
 
-let MAX_FLOAT_X = CGFloat.infinity / 2.0
-
 // MARK: DanmakuTrack
 
 protocol DanmakuTrack {
@@ -85,26 +83,30 @@ class DanmakuFloatingTrack: NSObject, DanmakuTrack, CAAnimationDelegate {
     }
 
     func shoot(danmaku: DanmakuCell) {
+        guard let view else { return }
         cells.append(danmaku)
-        danmaku.layer.position = CGPoint(x: view!.bounds.width + danmaku.bounds.width / 2.0, y: positionY)
+        danmaku.layer.position = CGPoint(x: view.bounds.width + danmaku.bounds.width / 2.0, y: positionY)
         danmaku.model?.track = index
         prepare(danmaku: danmaku)
         addAnimation(to: danmaku)
     }
 
     func canShoot(danmaku: DanmakuCellModel) -> Bool {
+        guard let view else { return false }
         guard !isOverlap else { return true }
         // 初中数学的追击问题
         guard let cell = cells.last else { return true }
         guard let cellModel = cell.model else { return true }
 
         // 1. 获取前一个cell剩余的运动时间
-        let preWidth = view!.bounds.width + cell.frame.width
-        let nextWidth = view!.bounds.width + danmaku.size.width
-        let preRight = max(cell.realFrame.maxX, 0)
+        let width = view.bounds.width
+        let realFrame = cell.realFrame
+        let preWidth = width + cell.bounds.width
+        let nextWidth = width + danmaku.size.width
+        let preRight = max(realFrame.maxX, 0)
         let preCellTime = min(preRight / preWidth * CGFloat(cellModel.displayTime), CGFloat(cellModel.displayTime))
         // 2. 计算出路程差，减10防止刚好追上
-        let distance = view!.bounds.width - preRight - 10
+        let distance = width - preRight - 10
         guard distance >= 0 else {
             // 路程小于0说明当前轨道有一条弹幕刚发送
             return false
@@ -143,8 +145,7 @@ class DanmakuFloatingTrack: NSObject, DanmakuTrack, CAAnimationDelegate {
 
     func pause() {
         for cell in cells {
-            cell.center = CGPoint(x: cell.realFrame.midX, y: cell.realFrame.midY)
-            cell.layer.removeAllAnimations()
+            pauseCell(cell)
         }
     }
 
@@ -152,23 +153,29 @@ class DanmakuFloatingTrack: NSObject, DanmakuTrack, CAAnimationDelegate {
         guard let findCell = cells.first(where: { c -> Bool in
             return c.model?.isEqual(to: danmaku) ?? false
         }) else { return false }
-        findCell.center = CGPoint(x: findCell.realFrame.midX, y: findCell.realFrame.midY)
-        findCell.layer.removeAllAnimations()
+        pauseCell(findCell)
         return true
+    }
+
+    private func pauseCell(_ cell: DanmakuCell) {
+        let frame = cell.realFrame
+        if frame.midX.isFinite, frame.midY.isFinite {
+            cell.center = CGPoint(x: frame.midX, y: frame.midY)
+        }
+        cell.layer.removeAllAnimations()
     }
 
     func stop() {
         for cell in cells {
-            cell.removeFromSuperview()
-            cell.layer.removeAllAnimations()
+            cell.removeFromTrack()
         }
         cells.removeAll()
     }
 
     func sync(_ danmaku: DanmakuCell, at progress: Float) {
-        guard let model = danmaku.model else { return }
-        let totalWidth = view!.frame.width + danmaku.bounds.width
-        let syncFrame = CGRect(x: view!.frame.width - totalWidth * CGFloat(progress), y: positionY - danmaku.bounds.height / 2.0, width: danmaku.bounds.width, height: danmaku.bounds.height)
+        guard let view, let model = danmaku.model else { return }
+        let totalWidth = view.bounds.width + danmaku.bounds.width
+        let syncFrame = CGRect(x: view.bounds.width - totalWidth * CGFloat(progress), y: positionY - danmaku.bounds.height / 2.0, width: danmaku.bounds.width, height: danmaku.bounds.height)
         cells.append(danmaku)
         danmaku.layer.opacity = 1
         danmaku.frame = syncFrame
@@ -182,11 +189,13 @@ class DanmakuFloatingTrack: NSObject, DanmakuTrack, CAAnimationDelegate {
     }
 
     func canSync(_ danmaku: DanmakuCellModel, at progress: Float) -> Bool {
-        let totalWidth = view!.frame.width + danmaku.size.width
-        let syncFrame = CGRect(x: view!.frame.width - totalWidth * CGFloat(progress), y: positionY - danmaku.size.height / 2.0, width: danmaku.size.width, height: danmaku.size.height)
+        guard let view else { return false }
+        let totalWidth = view.bounds.width + danmaku.size.width
+        let syncFrame = CGRect(x: view.bounds.width - totalWidth * CGFloat(progress), y: positionY - danmaku.size.height / 2.0, width: danmaku.size.width, height: danmaku.size.height)
         return cells.first(where: { cell -> Bool in
             // realFrame是presentationLayer的frame，只有坐标是可靠的，size并不可靠，因此这里要使用cell设置size
-            let cellRealyFrame = CGRect(x: cell.realFrame.midX - cell.bounds.width / 2.0, y: cell.realFrame.midY - cell.bounds.height / 2.0, width: cell.bounds.width, height: cell.bounds.height)
+            let frame = cell.realFrame
+            let cellRealyFrame = CGRect(x: frame.midX - cell.bounds.width / 2.0, y: frame.midY - cell.bounds.height / 2.0, width: cell.bounds.width, height: cell.bounds.height)
             return cellRealyFrame.intersects(syncFrame)
         }) == nil
     }
@@ -196,35 +205,28 @@ class DanmakuFloatingTrack: NSObject, DanmakuTrack, CAAnimationDelegate {
     }
 
     func animationDidStop(_ anim: CAAnimation, finished flag: Bool) {
-        guard let danmaku = anim.value(forKey: DANMAKU_CELL_KEY) as? DanmakuCell else { return }
-        danmaku.animationTime += (CFAbsoluteTimeGetCurrent() - danmaku.animationBeginTime) * Double(playingSpeed)
-        if flag {
-            var findCell: DanmakuCell?
-            cells.removeAll { cell -> Bool in
-                let flag = cell == danmaku
-                if flag {
-                    findCell = cell
-                }
-                return flag
-            }
-            if let cell = findCell {
-                danmaku.layer.removeAllAnimations()
-                danmaku.frame.origin.x = MAX_FLOAT_X
-                stopClosure?(cell)
-            }
-        }
+        guard flag, let cell = anim.value(forKey: DANMAKU_CELL_KEY) as? DanmakuCell,
+              let index = cells.firstIndex(where: { $0 === cell }) else { return }
+        cells.remove(at: index)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        cell.layer.removeAllAnimations()
+        cell.frame = .zero
+        cell.isHidden = true
+        stopClosure?(cell)
     }
 
     private func addAnimation(to danmaku: DanmakuCell) {
-        guard let cellModel = danmaku.model else { return }
+        guard let view, let cellModel = danmaku.model else { return }
         danmaku.animationBeginTime = CFAbsoluteTimeGetCurrent()
-        let rate = max(danmaku.frame.maxX / (view!.bounds.width + danmaku.frame.width), 0)
+        let rate = max(danmaku.frame.maxX / (view.bounds.width + danmaku.frame.width), 0)
         let animation = CABasicAnimation(keyPath: "position.x")
         animation.beginTime = CACurrentMediaTime()
         animation.duration = (cellModel.displayTime * Double(rate)) / Double(playingSpeed)
         animation.delegate = self
-        animation.fromValue = NSNumber(value: Float(danmaku.layer.position.x))
-        animation.toValue = NSNumber(value: Float(-danmaku.bounds.width / 2.0))
+        animation.fromValue = NSNumber(value: Double(danmaku.layer.position.x))
+        animation.toValue = NSNumber(value: Double(-danmaku.bounds.width / 2.0))
         animation.isRemovedOnCompletion = false
         animation.fillMode = .forwards
         animation.setValue(danmaku, forKey: DANMAKU_CELL_KEY)
@@ -237,8 +239,9 @@ class DanmakuFloatingTrack: NSObject, DanmakuTrack, CAAnimationDelegate {
 class DanmakuVerticalTrack: NSObject, DanmakuTrack, CAAnimationDelegate {
     var positionY: CGFloat = 0 {
         didSet {
+            guard let view else { return }
             for cell in cells {
-                cell.layer.position = CGPoint(x: view!.bounds.width / 2.0, y: positionY)
+                cell.layer.position = CGPoint(x: view.bounds.width / 2.0, y: positionY)
             }
         }
     }
@@ -264,8 +267,9 @@ class DanmakuVerticalTrack: NSObject, DanmakuTrack, CAAnimationDelegate {
     }
 
     func shoot(danmaku: DanmakuCell) {
+        guard let view else { return }
         cells.append(danmaku)
-        danmaku.layer.position = CGPoint(x: view!.bounds.width / 2.0, y: positionY)
+        danmaku.layer.position = CGPoint(x: view.bounds.width / 2.0, y: positionY)
         danmaku.model?.track = index
         prepare(danmaku: danmaku)
         addAnimation(to: danmaku)
@@ -291,7 +295,7 @@ class DanmakuVerticalTrack: NSObject, DanmakuTrack, CAAnimationDelegate {
 
     func pause() {
         for cell in cells {
-            cell.layer.removeAllAnimations()
+            pauseCell(cell)
         }
     }
 
@@ -299,24 +303,32 @@ class DanmakuVerticalTrack: NSObject, DanmakuTrack, CAAnimationDelegate {
         guard let findCell = cells.first(where: { c -> Bool in
             return c.model?.isEqual(to: danmaku) ?? false
         }) else { return false }
-        findCell.layer.removeAllAnimations()
+        pauseCell(findCell)
         return true
+    }
+
+    private func pauseCell(_ cell: DanmakuCell) {
+        // Account for elapsed time now. A cancelled animation may call back after reuse.
+        guard cell.animationBeginTime > 0 else { return }
+        cell.animationTime += (CFAbsoluteTimeGetCurrent() - cell.animationBeginTime) * Double(playingSpeed)
+        cell.animationBeginTime = 0
+        cell.layer.removeAllAnimations()
     }
 
     func stop() {
         for cell in cells {
-            cell.removeFromSuperview()
-            cell.layer.removeAllAnimations()
+            cell.removeFromTrack()
         }
         cells.removeAll()
     }
 
     func sync(_ danmaku: DanmakuCell, at progress: Float) {
-        guard let model = danmaku.model else { return }
+        guard let view, let model = danmaku.model else { return }
         cells.append(danmaku)
+        danmaku.animationBeginTime = 0
         danmaku.animationTime = model.displayTime * Double(progress)
         danmaku.model?.track = index
-        danmaku.layer.position = CGPoint(x: view!.bounds.width / 2.0, y: positionY)
+        danmaku.layer.position = CGPoint(x: view.bounds.width / 2.0, y: positionY)
         danmaku.layer.opacity = 1
     }
 
@@ -334,23 +346,16 @@ class DanmakuVerticalTrack: NSObject, DanmakuTrack, CAAnimationDelegate {
     }
 
     func animationDidStop(_ anim: CAAnimation, finished flag: Bool) {
-        guard let danmaku = anim.value(forKey: DANMAKU_CELL_KEY) as? DanmakuCell else { return }
-        danmaku.animationTime += (CFAbsoluteTimeGetCurrent() - danmaku.animationBeginTime) * Double(playingSpeed)
-        if flag {
-            var findCell: DanmakuCell?
-            cells.removeAll { cell -> Bool in
-                let flag = cell == danmaku
-                if flag {
-                    findCell = cell
-                }
-                return flag
-            }
-            if let cell = findCell {
-                danmaku.layer.removeAllAnimations()
-                danmaku.frame.origin.x = MAX_FLOAT_X
-                stopClosure?(cell)
-            }
-        }
+        guard flag, let cell = anim.value(forKey: DANMAKU_CELL_KEY) as? DanmakuCell,
+              let index = cells.firstIndex(where: { $0 === cell }) else { return }
+        cells.remove(at: index)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        cell.layer.removeAllAnimations()
+        cell.frame = .zero
+        cell.isHidden = true
+        stopClosure?(cell)
     }
 
     private func addAnimation(to danmaku: DanmakuCell) {

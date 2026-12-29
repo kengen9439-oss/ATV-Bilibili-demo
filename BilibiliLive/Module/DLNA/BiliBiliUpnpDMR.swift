@@ -24,13 +24,16 @@ class BiliBiliUpnpDMR: NSObject {
 
     weak var currentPlugin: BUpnpPlugin?
 
-    private var udp: GCDAsyncUdpSocket!
     private var httpServer = HttpServer()
     private var connectedSockets = [GCDAsyncSocket]()
     @MainActor private var sessions = Set<NVASession>()
-    private var started = false
+    private var configured = false
+
+    // Socket, timer and discover timestamps are confined to udpQueue.
+    private var udp: GCDAsyncUdpSocket?
     private var ip: String?
-    private var boardcastTimer: Timer?
+    private var broadcastTimer: DispatchSourceTimer?
+    private var lastDiscoverReplyByIP = [String: TimeInterval]()
 
     private lazy var serverInfo: String = {
         let content = Bundle.main.url(forResource: "DLNAInfo", withExtension: "xml")
@@ -65,7 +68,14 @@ class BiliBiliUpnpDMR: NSObject {
 
     override private init() { super.init() }
     func start() {
+        if !configured {
+            configure()
+            configured = true
+        }
         startIfNeed()
+    }
+
+    private func configure() {
         NotificationCenter.default.addObserver(self, selector: #selector(didEnterBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(willEnterForeground), name: UIApplication.willEnterForegroundNotification, object: nil)
 
@@ -128,11 +138,15 @@ class BiliBiliUpnpDMR: NSObject {
     }
 
     func stop() {
-        boardcastTimer?.invalidate()
-        boardcastTimer = nil
-        udp?.close()
+        udpQueue.sync {
+            broadcastTimer?.cancel()
+            broadcastTimer = nil
+            udp?.close()
+            udp = nil
+            ip = nil
+            lastDiscoverReplyByIP.removeAll()
+        }
         httpServer.stop()
-        started = false
         Logger.info("dmr stopped")
     }
 
@@ -149,33 +163,35 @@ class BiliBiliUpnpDMR: NSObject {
     private func startIfNeed() {
         stop()
         guard Settings.enableDLNA else { return }
-        ip = getIPAddress()
         do {
-            udp = GCDAsyncUdpSocket(delegate: self, delegateQueue: udpQueue)
-            try? udp.enableBroadcast(true)
-            try? udp.enableReusePort(true)
-            try? udp.bind(toPort: ssdpPort)
-            try? udp.joinMulticastGroup(ssdpHost)
-            try? udp.beginReceiving()
             try httpServer.start(httpPort)
-            started = true
-            Logger.info("dmr started, http: \(httpPort), ssdp: \(ssdpPort)")
         } catch let err {
-            started = false
-            udp?.close()
-            udp = nil
             httpServer.stop()
             Logger.warn("dmr start fail: \(err.localizedDescription).")
             return
         }
-        boardcastTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) {
-            [weak self] _ in
+
+        udpQueue.async { [weak self] in
             guard let self else { return }
-            guard started else { return }
-            guard let notify = getSSDPNotify(),
-                  let data = notify.data(using: .utf8)
-            else { return }
-            udp.send(data, toHost: ssdpHost, port: ssdpPort, withTimeout: 1, tag: 0)
+            ip = getIPAddress()
+            udp = GCDAsyncUdpSocket(delegate: self, delegateQueue: udpQueue)
+            guard let socket = udp else { return }
+            try? socket.enableBroadcast(true)
+            try? socket.enableReusePort(true)
+            try? socket.bind(toPort: ssdpPort)
+            try? socket.joinMulticastGroup(ssdpHost)
+            try? socket.beginReceiving()
+
+            let timer = DispatchSource.makeTimerSource(queue: udpQueue)
+            timer.setEventHandler { [weak self, weak socket] in
+                guard let self, let socket, socket === self.udp,
+                      let data = self.getSSDPNotify()?.data(using: .utf8) else { return }
+                socket.send(data, toHost: self.ssdpHost, port: self.ssdpPort, withTimeout: 1, tag: 0)
+            }
+            timer.schedule(deadline: .now(), repeating: .seconds(15), leeway: .milliseconds(500))
+            broadcastTimer = timer
+            timer.resume()
+            Logger.info("dmr started, http: \(httpPort), ssdp: \(ssdpPort)")
         }
     }
 
@@ -374,6 +390,7 @@ extension BiliBiliUpnpDMR {
 
 extension BiliBiliUpnpDMR: GCDAsyncUdpSocketDelegate {
     func udpSocket(_ sock: GCDAsyncUdpSocket, didReceive data: Data, fromAddress address: Data, withFilterContext filterContext: Any?) {
+        guard sock === udp, String(data: data, encoding: .utf8)?.contains("ssdp:discover") == true else { return }
         var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
         address.withUnsafeBytes { (pointer: UnsafeRawBufferPointer) in
             let sockaddrPtr = pointer.bindMemory(to: sockaddr.self)
@@ -382,13 +399,14 @@ extension BiliBiliUpnpDMR: GCDAsyncUdpSocketDelegate {
                 return
             }
         }
-        var ipAddress = String(cString: hostname)
-        ipAddress = ipAddress.replacingOccurrences(of: "::ffff:", with: "")
-        let str = String(data: data, encoding: .utf8)
-        if str?.contains("ssdp:discover") == true {
-            Logger.debug("handle ssdp discover from: \(ipAddress)")
-            let data = getSSDPResp().data(using: .utf8)!
-            sock.send(data, toAddress: address, withTimeout: -1, tag: 0)
-        }
+        let ipAddress = String(cString: hostname).replacingOccurrences(of: "::ffff:", with: "")
+        guard !ipAddress.isEmpty else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let last = lastDiscoverReplyByIP[ipAddress], now - last < 3 { return }
+        guard let response = getSSDPResp().data(using: .utf8), !response.isEmpty else { return }
+        lastDiscoverReplyByIP = lastDiscoverReplyByIP.filter { now - $0.value < 3 }
+        lastDiscoverReplyByIP[ipAddress] = now
+        Logger.debug("handle ssdp discover from: \(ipAddress)")
+        sock.send(response, toAddress: address, withTimeout: -1, tag: 0)
     }
 }

@@ -19,8 +19,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         Logger.setup()
         ImageCache.default.diskStorage.config.sizeLimit = 500 * 1024 * 1024
-        ImageCache.default.memoryStorage.config.totalCostLimit = 300 * 1024 * 1024
-        ImageCache.default.memoryStorage.config.countLimit = 400
+        ImageCache.default.memoryStorage.config.totalCostLimit = 120 * 1024 * 1024
+        ImageCache.default.memoryStorage.config.countLimit = 200
+        NotificationCenter.default.addObserver(self, selector: #selector(clearImageMemoryCache(_:)),
+                                               name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
         AVInfoPanelCollectionViewThumbnailCellHook.start()
         AccountManager.shared.bootstrap()
         BiliBiliUpnpDMR.shared.start()
@@ -31,6 +33,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
     func application(_ application: UIApplication, configurationForConnecting connectingSceneSession: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
         return UISceneConfiguration(name: "Default Configuration", sessionRole: connectingSceneSession.role)
+    }
+
+    @objc private func clearImageMemoryCache(_: Notification) {
+        ImageCache.default.clearMemoryCache()
     }
 
     func applicationDidBecomeActive(_ application: UIApplication) {

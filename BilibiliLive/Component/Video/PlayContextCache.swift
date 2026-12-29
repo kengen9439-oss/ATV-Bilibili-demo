@@ -16,7 +16,7 @@ struct PlayContextKey: Hashable {
 
 struct PlayContextSnapshot {
     let cid: Int
-    let playerInfo: PlayerInfo?
+    var playerInfo: PlayerInfo?
     let videoPlayURLInfo: VideoPlayURLInfo
     var detail: VideoDetail?
 }
@@ -60,6 +60,20 @@ actor PlayContextCache {
     private var entries = [PlayContextEntryKey: PlayContextSnapshot]()
     private var inFlightTasks = [PlayContextEntryKey: InFlightEntry]()
     private var accessOrder = [PlayContextEntryKey]()
+    private var suppliedInfo: InitialPlayerInfo?
+
+    // The detail screen may already have fetched resume/subtitle metadata
+    // even if the parallel warmup request failed.
+    func supplyInitialPlayerInfo(_ initial: InitialPlayerInfo) {
+        suppliedInfo = initial
+    }
+
+    private func fallbackInfo(for key: PlayContextEntryKey) -> PlayerInfo? {
+        guard key.mode == .regular, key.contextKey.epid == 0, key.contextKey.seasonId == 0,
+              let initial = suppliedInfo, initial.aid == key.contextKey.aid,
+              initial.cid == key.contextKey.cid else { return nil }
+        return initial.info
+    }
 
     func preload(playInfo: PlayInfo, mode: PlayContextMode) async {
         _ = try? await context(for: playInfo, mode: mode)
@@ -76,19 +90,28 @@ actor PlayContextCache {
 
         if var cached = entries[entryKey] {
             touch(entryKey)
+            if mode == .regular, cached.playerInfo == nil {
+                cached.playerInfo = fallbackInfo(for: entryKey)
+                if cached.playerInfo == nil {
+                    cached.playerInfo = await fetchPlayerInfoIfNeeded(mode: mode, aid: resolvedPlayInfo.aid, cid: cached.cid)
+                }
+                cached.playerInfo = cached.playerInfo ?? entries[entryKey]?.playerInfo ?? fallbackInfo(for: entryKey)
+                entries[entryKey]?.playerInfo = cached.playerInfo
+            }
             if mode.includeDetail, cached.detail == nil {
                 cached.detail = try? await WebRequest.requestDetailVideo(aid: resolvedPlayInfo.aid)
-                entries[entryKey] = cached
+                entries[entryKey]?.detail = cached.detail
             }
             return cached
         }
 
         if let entry = inFlightTasks[entryKey] {
             var snapshot = try await entry.task.value
+            snapshot.playerInfo = snapshot.playerInfo ?? fallbackInfo(for: entryKey)
             touch(entryKey)
             if mode.includeDetail, snapshot.detail == nil {
                 snapshot.detail = try? await WebRequest.requestDetailVideo(aid: resolvedPlayInfo.aid)
-                entries[entryKey] = snapshot
+                entries[entryKey]?.detail = snapshot.detail
             }
             return snapshot
         }
@@ -148,11 +171,12 @@ actor PlayContextCache {
 
     private func resolve(_ entry: InFlightEntry, for key: PlayContextEntryKey) async throws -> PlayContextSnapshot {
         do {
-            let snapshot = try await entry.task.value
+            var snapshot = try await entry.task.value
             guard inFlightTasks[key]?.token == entry.token else {
                 throw CancellationError()
             }
             inFlightTasks[key] = nil
+            snapshot.playerInfo = snapshot.playerInfo ?? fallbackInfo(for: key)
             entries[key] = snapshot
             touch(key)
             trimToMaxEntryCount()

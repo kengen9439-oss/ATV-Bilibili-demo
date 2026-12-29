@@ -12,22 +12,16 @@ import Gzip
 import PocketSVG
 import UIKit
 
-class BMaskProvider: MaskProvider {
+class BMaskProvider: PlaybackMaskProvider {
     let info: PlayerInfo.MaskInfo
     let videoSize: CGSize
-    private let maskFramesLock = NSLock()
+    // All mutable state is owned by the main queue. Workers only receive snapshots.
+    private static let svgLock = NSLock() // PocketSVG's parser cache is shared across players.
     private var rawData: Data?
     private var segmentRanges = [SegmentRange]()
     private var decodedSegments = [Int: [MaskFrame]]()
-    private var pendingDecodeIndices = [Int]()
-    private var isDecodingSegment = false
-    private var currentSegmentIndex = 0
-
+    private var decodingIndex: Int?
     private var targetSize: CGSize = .zero
-    private var fittedVideoSize: CGSize = .zero
-    private var offsetX: CGFloat = 0
-    private var offsetY: CGFloat = 0
-    private var paddingPaths = [UIBezierPath]()
 
     private lazy var shapeLayer: CAShapeLayer = {
         let layer = CAShapeLayer()
@@ -43,7 +37,6 @@ class BMaskProvider: MaskProvider {
         return layer
     }()
 
-    private var lastTime: TimeInterval = -1
     private var lastAppliedPath: CGPath?
     private var lastAppliedFrame: CGRect = .zero
     private var downloadTask: Task<Void, Never>?
@@ -52,10 +45,6 @@ class BMaskProvider: MaskProvider {
     init(info: PlayerInfo.MaskInfo, videoSize: CGSize) {
         self.info = info
         self.videoSize = videoSize
-        downloadTask = Task(priority: .utility) { [weak self] in
-            guard let self else { return }
-            try? await self.download()
-        }
     }
 
     deinit {
@@ -63,15 +52,48 @@ class BMaskProvider: MaskProvider {
         decodeTask?.cancel()
     }
 
-    private func download() async throws {
-        guard let url = info.mask_url?.addSchemeIfNeed() else { return }
-        let data = try await AF.request(url).serializingData().value
-        guard !Task.isCancelled, data.count >= 16 else { return }
+    func cancel() {
+        dispatchPrecondition(condition: .onQueue(.main))
+        downloadTask?.cancel()
+        downloadTask = nil
+        decodeTask?.cancel()
+        decodeTask = nil
+        decodingIndex = nil
+        rawData = nil
+        segmentRanges.removeAll()
+        decodedSegments.removeAll()
+        clearPath()
+    }
+
+    private func clearPath() {
+        if lastAppliedPath != nil {
+            shapeLayer.path = nil
+            lastAppliedPath = nil
+        }
+    }
+
+    private func startDownloadIfNeeded() {
+        guard downloadTask == nil, let url = info.mask_url?.addSchemeIfNeed() else { return }
+        downloadTask = Task.detached(priority: .utility) { [weak self] in
+            guard let result = await BMaskProvider.download(url: url) else { return }
+            await MainActor.run { [weak self] in
+                guard let self, !Task.isCancelled else { return }
+                self.rawData = result.data
+                self.segmentRanges = result.ranges
+            }
+        }
+    }
+
+    private static func download(url: URL) async -> (data: Data, ranges: [SegmentRange])? {
+        let response = await AF.request(url).serializingData().response
+        guard !Task.isCancelled, let status = response.response?.statusCode,
+              (200...299).contains(status), let data = try? response.result.get(),
+              data.count >= 16 else { return nil }
 
         let header = WebMaskInfoHeader.decode(data: data)
         let segmentCount = Int(header.segments)
         let headerTableEnd = 16 * (segmentCount + 1)
-        guard segmentCount > 0, headerTableEnd <= data.count else { return }
+        guard segmentCount > 0, headerTableEnd <= data.count else { return nil }
 
         var segmentsData = [SegmentData]()
         segmentsData.reserveCapacity(segmentCount)
@@ -85,7 +107,7 @@ class BMaskProvider: MaskProvider {
                 segmentsData.append(SegmentData(time: time, offset: offset))
             }
         }
-        guard !segmentsData.isEmpty else { return }
+        guard !segmentsData.isEmpty else { return nil }
 
         var ranges = [SegmentRange]()
         ranges.reserveCapacity(segmentsData.count)
@@ -100,90 +122,56 @@ class BMaskProvider: MaskProvider {
             ranges.append(SegmentRange(time: seg.time, byteRange: payloadOffset..<(payloadOffset + length)))
             payloadOffset += length
         }
-        guard !ranges.isEmpty else { return }
+        guard !ranges.isEmpty else { return nil }
 
-        let size = await UIScreen.main.bounds.size
-        let fitted = CGSize.aspectFit(aspectRatio: videoSize, boundingSize: size)
-        let x = (size.width - fitted.width) / 2.0
-        let y = (size.height - fitted.height) / 2.0
-
-        var paddings = [UIBezierPath]()
-        if x > 0 {
-            paddings.append(UIBezierPath(rect: CGRect(x: 0, y: 0, width: x, height: size.height)))
-            paddings.append(UIBezierPath(rect: CGRect(x: size.width - x, y: 0, width: x, height: size.height)))
-        } else if y > 0 {
-            paddings.append(UIBezierPath(rect: CGRect(x: 0, y: 0, width: size.width, height: y)))
-            paddings.append(UIBezierPath(rect: CGRect(x: 0, y: size.height - y, width: size.width, height: y)))
-        }
-
-        maskFramesLock.lock()
-        rawData = data
-        segmentRanges = ranges
-        targetSize = size
-        fittedVideoSize = fitted
-        offsetX = x
-        offsetY = y
-        paddingPaths = paddings
-        maskFramesLock.unlock()
-
-        // 仅预解第 0 段，避免起播时一口气解压解析整条视频造成 CPU/内存尖峰
-        enqueueDecode(segmentIndex: 0, prioritize: true)
+        return (data, ranges)
     }
 
-    func getMask(for time: CMTime, frame: CGRect, onGet: (CALayer) -> Void) {
-        let adjustedTime = time.seconds + 0.1
-        guard adjustedTime.isFinite, adjustedTime >= 0 else { return }
-        guard adjustedTime != lastTime || frame != lastAppliedFrame else { return }
-        lastTime = adjustedTime
-
-        let path = getLatestMaskFrame(byMiliSeconds: UInt32(adjustedTime * 1000.0))
-        guard let path else { return }
+    func getMaskIfAvailable(for time: CMTime, frame: CGRect, onGet: @escaping (CALayer?) -> Void) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        let milliseconds = (time.seconds + 0.1) * 1000
+        guard milliseconds.isFinite, milliseconds >= 0, milliseconds <= Double(UInt32.max),
+              !frame.isEmpty, videoSize.width > 0, videoSize.height > 0 else {
+            clearPath()
+            onGet(nil)
+            return
+        }
+        startDownloadIfNeeded()
+        if frame.size != targetSize {
+            targetSize = frame.size
+            decodeTask?.cancel()
+            decodeTask = nil
+            decodingIndex = nil
+            decodedSegments.removeAll()
+        }
+        guard let path = getLatestMaskFrame(byMiliSeconds: UInt32(milliseconds)) else {
+            clearPath()
+            onGet(nil)
+            return
+        }
         if path !== lastAppliedPath || frame != lastAppliedFrame {
             lastAppliedPath = path
             lastAppliedFrame = frame
             shapeLayer.path = path
             shapeLayer.frame = frame
-            onGet(shapeLayer)
         }
+        // A temporarily hidden or empty overlay may have detached this same path.
+        onGet(shapeLayer)
     }
 
     private func getLatestMaskFrame(byMiliSeconds time: UInt32) -> CGPath? {
-        var toDecodePrimary: Int?
-        var toDecodePrefetch: Int?
-        var resultPath: CGPath?
-
-        maskFramesLock.lock()
-        guard !segmentRanges.isEmpty else {
-            maskFramesLock.unlock()
+        guard !segmentRanges.isEmpty else { return nil }
+        let activeIdx = findSegmentIndex(for: time)
+        evictOutsideWindow(around: activeIdx)
+        guard let frames = decodedSegments[activeIdx] else {
+            enqueueDecode(segmentIndex: activeIdx)
             return nil
         }
-
-        let activeIdx = findSegmentIndex(for: time)
-        currentSegmentIndex = activeIdx
-        evictOutsideWindow(around: activeIdx)
-
-        if decodedSegments[activeIdx] == nil {
-            toDecodePrimary = activeIdx
+        let next = activeIdx + 1
+        if next < segmentRanges.count && decodedSegments[next] == nil {
+            enqueueDecode(segmentIndex: next)
         }
-        let nextIdx = activeIdx + 1
-        if nextIdx < segmentRanges.count && decodedSegments[nextIdx] == nil {
-            toDecodePrefetch = nextIdx
-        }
-
-        if let frames = decodedSegments[activeIdx], let path = findLatestFrame(in: frames, at: time) {
-            resultPath = path
-        } else if activeIdx > 0, let prevFrames = decodedSegments[activeIdx - 1] {
-            resultPath = findLatestFrame(in: prevFrames, at: time)
-        }
-        maskFramesLock.unlock()
-
-        if let toDecodePrimary {
-            enqueueDecode(segmentIndex: toDecodePrimary, prioritize: true)
-        }
-        if let toDecodePrefetch {
-            enqueueDecode(segmentIndex: toDecodePrefetch, prioritize: false)
-        }
-        return resultPath
+        return findLatestFrame(in: frames, at: time)
     }
 
     private func findSegmentIndex(for target: UInt32) -> Int {
@@ -206,7 +194,7 @@ class BMaskProvider: MaskProvider {
         var high = frames.count
         while low < high {
             let mid = low + (high - low) / 2
-            if frames[mid].time < time {
+            if frames[mid].time <= time {
                 low = mid + 1
             } else {
                 high = mid
@@ -222,110 +210,59 @@ class BMaskProvider: MaskProvider {
     private func evictOutsideWindow(around center: Int) {
         let minKeep = center - 1
         let maxKeep = center + 1
+        if let decodingIndex, decodingIndex < minKeep || decodingIndex > maxKeep {
+            decodeTask?.cancel()
+            decodeTask = nil
+            self.decodingIndex = nil
+        }
         let keysToRemove = decodedSegments.keys.filter { $0 < minKeep || $0 > maxKeep }
         for key in keysToRemove {
             decodedSegments.removeValue(forKey: key)
         }
     }
 
-    private func enqueueDecode(segmentIndex: Int, prioritize: Bool) {
-        var shouldStart = false
-        maskFramesLock.lock()
-        guard segmentIndex >= 0,
-              segmentIndex < segmentRanges.count,
-              decodedSegments[segmentIndex] == nil
-        else {
-            maskFramesLock.unlock()
-            return
-        }
-        if let existing = pendingDecodeIndices.firstIndex(of: segmentIndex) {
-            if prioritize && existing != 0 {
-                pendingDecodeIndices.remove(at: existing)
-                pendingDecodeIndices.insert(segmentIndex, at: 0)
-            }
-        } else {
-            if prioritize {
-                pendingDecodeIndices.insert(segmentIndex, at: 0)
-            } else {
-                pendingDecodeIndices.append(segmentIndex)
-            }
-        }
-        if !isDecodingSegment {
-            isDecodingSegment = true
-            shouldStart = true
-        }
-        maskFramesLock.unlock()
-
-        if shouldStart {
-            decodeTask = Task(priority: .background) { [weak self] in
-                await self?.drainDecodeQueue()
+    private func enqueueDecode(segmentIndex: Int) {
+        guard decodingIndex != segmentIndex, let data = rawData else { return }
+        decodeTask?.cancel()
+        decodingIndex = segmentIndex
+        let range = segmentRanges[segmentIndex].byteRange
+        let size = targetSize
+        let aspectRatio = videoSize
+        decodeTask = Task.detached(priority: .background) { [weak self] in
+            let frames = await BMaskProvider.decodeSegment(data: data, byteRange: range,
+                                                           targetSize: size, videoSize: aspectRatio)
+            await MainActor.run { [weak self] in
+                guard let self, !Task.isCancelled, self.decodingIndex == segmentIndex else { return }
+                self.decodedSegments[segmentIndex] = frames
+                self.decodingIndex = nil
+                self.decodeTask = nil
             }
         }
     }
 
-    private func drainDecodeQueue() async {
-        while !Task.isCancelled {
-            maskFramesLock.lock()
-            guard !pendingDecodeIndices.isEmpty else {
-                isDecodingSegment = false
-                maskFramesLock.unlock()
-                return
-            }
-            let nextIdx = pendingDecodeIndices.removeFirst()
-            let activeIdx = currentSegmentIndex
-            guard nextIdx >= 0,
-                  nextIdx < segmentRanges.count,
-                  decodedSegments[nextIdx] == nil,
-                  let data = rawData
-            else {
-                maskFramesLock.unlock()
-                continue
-            }
-            // 丢弃已经远离当前播放位置的过期请求
-            if nextIdx < activeIdx - 1 || nextIdx > activeIdx + 1 {
-                maskFramesLock.unlock()
-                continue
-            }
-            let range = segmentRanges[nextIdx].byteRange
-            let size = targetSize
-            let fitted = fittedVideoSize
-            let x = offsetX
-            let y = offsetY
-            let paddings = paddingPaths
-            maskFramesLock.unlock()
-
-            let frames = await decodeSegment(data: data,
-                                             byteRange: range,
-                                             targetSize: size,
-                                             fittedVideoSize: fitted,
-                                             offsetX: x,
-                                             offsetY: y,
-                                             paddingPaths: paddings)
-            if Task.isCancelled { return }
-
-            maskFramesLock.lock()
-            if nextIdx >= currentSegmentIndex - 1 && nextIdx <= currentSegmentIndex + 1 {
-                decodedSegments[nextIdx] = frames
-            }
-            evictOutsideWindow(around: currentSegmentIndex)
-            maskFramesLock.unlock()
-        }
-    }
-
-    private func decodeSegment(data: Data,
-                               byteRange: Range<Int>,
-                               targetSize: CGSize,
-                               fittedVideoSize: CGSize,
-                               offsetX: CGFloat,
-                               offsetY: CGFloat,
-                               paddingPaths: [UIBezierPath]) async -> [MaskFrame]
+    private static func decodeSegment(data: Data, byteRange: Range<Int>, targetSize: CGSize,
+                                      videoSize: CGSize) async -> [MaskFrame]
     {
+        guard !Task.isCancelled else { return [] }
+        let fittedVideoSize = CGSize.aspectFit(aspectRatio: videoSize, boundingSize: targetSize)
+        let offsetX = (targetSize.width - fittedVideoSize.width) / 2.0
+        let offsetY = (targetSize.height - fittedVideoSize.height) / 2.0
+        var paddingPaths = [UIBezierPath]()
+        if offsetX > 0 {
+            paddingPaths.append(UIBezierPath(rect: CGRect(x: 0, y: 0, width: offsetX, height: targetSize.height)))
+            paddingPaths.append(UIBezierPath(rect: CGRect(x: targetSize.width - offsetX, y: 0, width: offsetX, height: targetSize.height)))
+        } else if offsetY > 0 {
+            paddingPaths.append(UIBezierPath(rect: CGRect(x: 0, y: 0, width: targetSize.width, height: offsetY)))
+            paddingPaths.append(UIBezierPath(rect: CGRect(x: 0, y: targetSize.height - offsetY, width: targetSize.width, height: offsetY)))
+        }
+
         guard byteRange.lowerBound >= 0, byteRange.upperBound <= data.count else { return [] }
         let startIdx = data.index(data.startIndex, offsetBy: byteRange.lowerBound)
         let endIdx = data.index(data.startIndex, offsetBy: byteRange.upperBound)
         let compressed = Data(data[startIdx..<endIdx])
         guard let gunzipped = try? compressed.gunzipped() else { return [] }
 
+        defer { svgLock.withLock { SVGBezierPath.resetCache() } }
         var segmentFrames = [MaskFrame]()
         var lastFrameTime: UInt32?
         var cursor = 0
@@ -345,6 +282,7 @@ class BMaskProvider: MaskProvider {
             }
             lastFrameTime = time
 
+            var framePath: CGPath?
             autoreleasepool {
                 let sIdx = gunzipped.index(gunzipped.startIndex, offsetBy: frameStart)
                 let eIdx = gunzipped.index(gunzipped.startIndex, offsetBy: frameEnd)
@@ -357,14 +295,15 @@ class BMaskProvider: MaskProvider {
                       let decodedString = String(data: newb64Data, encoding: .utf8)
                 else { return }
 
-                let paths = SVGBezierPath.paths(fromSVGString: decodedString)
-                let mergedPath = paths.first ?? UIBezierPath(rect: CGRect(x: 0, y: 0, width: targetSize.width, height: targetSize.height))
-                for path in paths.dropFirst() {
-                    mergedPath.append(path)
+                let mergedPath = UIBezierPath()
+                svgLock.withLock {
+                    for path in SVGBezierPath.paths(fromSVGString: decodedString) {
+                        mergedPath.append(path)
+                    }
                 }
 
                 let bounds = mergedPath.bounds
-                guard bounds.width > 0, bounds.height > 0 else { return }
+                guard !bounds.isEmpty, !bounds.isInfinite else { return }
                 let coordTransform = CGAffineTransform(translationX: offsetX, y: offsetY)
                     .scaledBy(x: fittedVideoSize.width / bounds.width, y: fittedVideoSize.height / bounds.height)
                 let finalTransform = coordTransform
@@ -373,9 +312,10 @@ class BMaskProvider: MaskProvider {
                 mergedPath.apply(finalTransform)
                 paddingPaths.forEach { mergedPath.append($0) }
                 let reversedPath = mergedPath.reversing()
-                let cgPath = reversedPath.cgPath.copy() ?? reversedPath.cgPath
-                segmentFrames.append(MaskFrame(time: time, path: cgPath))
+                framePath = reversedPath.cgPath.copy() ?? reversedPath.cgPath
             }
+            // Empty or invalid frames explicitly end the preceding silhouette.
+            segmentFrames.append(MaskFrame(time: time, path: framePath))
 
             frameCounter += 1
             if frameCounter % 15 == 0 {
@@ -383,12 +323,11 @@ class BMaskProvider: MaskProvider {
             }
         }
 
-        SVGBezierPath.resetCache()
         segmentFrames.sort { $0.time < $1.time }
         return segmentFrames
     }
 
-    private func readBigEndianUInt32(from data: Data, at offset: Int) -> UInt32 {
+    private static func readBigEndianUInt32(from data: Data, at offset: Int) -> UInt32 {
         let base = data.startIndex + offset
         let b0 = UInt32(data[base]) << 24
         let b1 = UInt32(data[base + 1]) << 16
@@ -403,14 +342,14 @@ class BMaskProvider: MaskProvider {
 
     func setVideoOutout(ouput: AVPlayerItemVideoOutput) {}
     func preferFPS() -> Int {
-        return min(max(info.fps, 1), 15)
+        return min(max(info.fps, 1), 8)
     }
 }
 
 extension BMaskProvider {
     struct MaskFrame {
         let time: UInt32
-        let path: CGPath
+        let path: CGPath?
     }
 
     struct SegmentData {

@@ -66,7 +66,7 @@ public enum DanmakuStatus {
 }
 
 /// The number of queues to draw the danmaku. If you want to change it, you must do so before the danmakuView is first created.
-public var DRAW_DANMAKU_QUEUE_COUNT = 4
+public var DRAW_DANMAKU_QUEUE_COUNT = 2
 
 public class DanmakuView: UIView {
     public weak var delegate: DanmakuViewDelegate?
@@ -100,6 +100,13 @@ public class DanmakuView: UIView {
 
     /// State of play,  The danmaku can only be sent in play status.
     public private(set) var status: DanmakuStatus = .stop
+
+    public var activeDanmakuCount: Int {
+        let floating = floatingTracks.reduce(0) { $0 + $1.danmakuCount }
+        let top = topTracks.reduce(0) { $0 + $1.danmakuCount }
+        let bottom = bottomTracks.reduce(0) { $0 + $1.danmakuCount }
+        return floating + top + bottom
+    }
 
     /// The display area of the danmaku is set between 0 and 1. Setting this property will affect the number of danmaku tracks.
     public var displayArea: CGFloat = 1.0 {
@@ -165,6 +172,10 @@ public class DanmakuView: UIView {
             assert(newValue > 0, "Danmaku playing speed must be over 0.")
         }
         didSet {
+            guard playingSpeed.isFinite, playingSpeed > 0 else {
+                playingSpeed = oldValue
+                return
+            }
             update {
                 for i in 0..<floatingTracks.count {
                     var track = floatingTracks[i]
@@ -183,6 +194,7 @@ public class DanmakuView: UIView {
     }
 
     private var danmakuPool: [String: [DanmakuCell]] = [:]
+    private var lastTrackLayoutSize: CGSize = .zero
 
     private var floatingTracks: [DanmakuTrack] = []
 
@@ -194,14 +206,51 @@ public class DanmakuView: UIView {
         return bounds.height * displayArea
     }
 
+    private var calculatedTrackCount: Int {
+        guard trackHeight.isFinite, trackHeight > 0 else { return 0 }
+        let count = ((viewHeight - paddingTop - paddingBottom) / trackHeight).rounded(.down)
+        return max(0, Int(exactly: count) ?? 0)
+    }
+
     override public init(frame: CGRect) {
         super.init(frame: frame)
-        createPoolIfNeed()
-        recaculateTracks()
+        setup()
     }
 
     required init?(coder: NSCoder) {
         super.init(coder: coder)
+        setup()
+    }
+
+    private func setup() {
+        clipsToBounds = true
+        createPoolIfNeed()
+        recaculateTracks()
+        NotificationCenter.default.addObserver(self, selector: #selector(memoryWarning(_:)),
+                                               name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    override public func layoutSubviews() {
+        super.layoutSubviews()
+        // The AVKit overlay may still have zero bounds when plugins attach.
+        if bounds.size != lastTrackLayoutSize { recaculateTracks() }
+    }
+
+    @objc private func memoryWarning(_ notification: Notification) {
+        purgePool()
+    }
+
+    public func purgePool() {
+        for cells in danmakuPool.values {
+            for cell in cells {
+                cell.removeFromTrack()
+            }
+        }
+        danmakuPool.removeAll()
     }
 
     override public func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
@@ -285,6 +334,7 @@ public extension DanmakuView {
 
     /// You can call this method when you need to change the size of the danmakuView.
     func recaculateTracks() {
+        lastTrackLayoutSize = bounds.size
         recaculateFloatingTracks()
         recaculateTopTracks()
         recaculateBottomTracks()
@@ -319,17 +369,8 @@ public extension DanmakuView {
     }
 
     func stop() {
-        guard status != .stop else { return }
-        for floatingTrack in floatingTracks {
-            floatingTrack.stop()
-        }
-        for topTrack in topTracks {
-            topTrack.stop()
-        }
-        for bottomTrack in bottomTracks {
-            bottomTrack.stop()
-        }
         status = .stop
+        clean()
     }
 
     @discardableResult
@@ -373,8 +414,7 @@ public extension DanmakuView {
     ///   - danmaku: danmakuCellModel
     ///   - progress: progress of danmaku display
     func sync(danmaku: DanmakuCellModel, at progress: Float) {
-        guard status != .stop else { return }
-        assert(progress <= 1.0, "Cannot sync danmaku at progress \(progress).")
+        guard status != .stop, (0...1).contains(progress) else { return }
         switch danmaku.type {
         case .floating:
             guard enableFloatingDanmaku else { return }
@@ -417,24 +457,23 @@ public extension DanmakuView {
         floatingTracks.forEach { $0.clean() }
         bottomTracks.forEach { $0.clean() }
         topTracks.forEach { $0.clean() }
+        purgePool()
     }
 
     /// When you change some properties of the danmakuView or cellModel that might affect the danmaku, you must make changes in the closure of this method.
     /// E.g.This method will be used when you change the displayTime property in the cellModel.
     /// - Parameter closure: update closure
     func update(_ closure: () -> Void) {
-        pause()
+        let wasPlaying = status == .play
+        if wasPlaying { pause() }
         closure()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) {
-            self.play()
-        }
+        if wasPlaying, status == .pause { play() }
     }
 }
 
 private extension DanmakuView {
     func recaculateFloatingTracks() {
-        if viewHeight == 0 { return }
-        let trackCount = Int(floorf(Float((viewHeight - paddingTop - paddingBottom) / trackHeight)))
+        let trackCount = calculatedTrackCount
         let offsetY = max(0, (viewHeight - CGFloat(trackCount) * trackHeight) / 2.0)
         let diffFloatingTrackCount = trackCount - floatingTracks.count
         if diffFloatingTrackCount > 0 {
@@ -449,6 +488,8 @@ private extension DanmakuView {
         }
         for i in 0..<floatingTracks.count {
             var track = floatingTracks[i]
+            track.playingSpeed = playingSpeed
+            track.isOverlap = isOverlap
             track.stopClosure = { [weak self] cell in
                 guard let strongSelf = self else { return }
                 strongSelf.cellPlayingStop(cell)
@@ -459,8 +500,7 @@ private extension DanmakuView {
     }
 
     func recaculateTopTracks() {
-        if viewHeight == 0 { return }
-        let trackCount = Int(floorf(Float((viewHeight - paddingTop - paddingBottom) / trackHeight)))
+        let trackCount = calculatedTrackCount
         let offsetY = max(0, (viewHeight - CGFloat(trackCount) * trackHeight) / 2.0)
         let diffFloatingTrackCount = trackCount - topTracks.count
         if diffFloatingTrackCount > 0 {
@@ -475,6 +515,8 @@ private extension DanmakuView {
         }
         for i in 0..<topTracks.count {
             var track = topTracks[i]
+            track.playingSpeed = playingSpeed
+            track.isOverlap = isOverlap
             track.stopClosure = { [weak self] cell in
                 guard let strongSelf = self else { return }
                 strongSelf.cellPlayingStop(cell)
@@ -485,8 +527,7 @@ private extension DanmakuView {
     }
 
     func recaculateBottomTracks() {
-        if viewHeight == 0 { return }
-        let trackCount = Int(floorf(Float((viewHeight - paddingTop - paddingBottom) / trackHeight)))
+        let trackCount = calculatedTrackCount
         let offsetY = max(0, (viewHeight - CGFloat(trackCount) * trackHeight) / 2.0)
         let diffFloatingTrackCount = trackCount - bottomTracks.count
         if diffFloatingTrackCount > 0 {
@@ -501,6 +542,8 @@ private extension DanmakuView {
         }
         for i in (0..<bottomTracks.count).reversed() {
             var track = bottomTracks[i]
+            track.playingSpeed = playingSpeed
+            track.isOverlap = isOverlap
             track.stopClosure = { [weak self] cell in
                 guard let strongSelf = self else { return }
                 strongSelf.cellPlayingStop(cell)
@@ -588,48 +631,36 @@ private extension DanmakuView {
     }
 
     func obtainCell(with danmaku: DanmakuCellModel) -> DanmakuCell? {
-        var cell: DanmakuCell?
-        if enableCellReusable {
-            var cells = danmakuPool[NSStringFromClass(danmaku.cellClass)]
-            if cells == nil {
-                cells = []
-            }
-            cell = (cells?.count ?? 0) > 0 ? cells?.removeFirst() : nil
-            danmakuPool[NSStringFromClass(danmaku.cellClass)] = cells
-        }
-
-        let frame = CGRect(x: bounds.width, y: 0, width: danmaku.size.width, height: danmaku.size.height)
-        if cell == nil {
-            guard let cls = NSClassFromString(NSStringFromClass(danmaku.cellClass)) as? DanmakuCell.Type else {
-                assertionFailure("Launched Danmaku must inherit from DanmakuCell!")
-                return nil
-            }
-            cell = cls.init(frame: frame)
-            cell?.model = danmaku
+        let size = danmaku.size
+        guard size.width > 0, size.height > 0, size.height.isFinite, (bounds.width + size.width).isFinite,
+              danmaku.displayTime.isFinite, danmaku.displayTime > 0 else { return nil }
+        let frame = CGRect(origin: CGPoint(x: bounds.width, y: 0), size: size)
+        let cls = danmaku.cellClass
+        let reusable = enableCellReusable ? danmakuPool[NSStringFromClass(cls)]?.popLast() : nil
+        let cell = reusable ?? cls.init(frame: frame)
+        cell.isHidden = false
+        cell.layer.contents = nil
+        cell.frame = frame
+        cell.model = danmaku
+        if reusable != nil {
+            delegate?.danmakuView(self, dequeueReusable: cell)
+        } else {
             #if !os(tvOS)
             let tap = UITapGestureRecognizer(target: self, action: #selector(danmakuDidTap(_:)))
-            cell?.addGestureRecognizer(tap)
+            cell.addGestureRecognizer(tap)
             #endif
-        } else {
-            cell?.layer.contents = nil
-            cell?.frame = frame
-            cell?.model = danmaku
-            delegate?.danmakuView(self, dequeueReusable: cell!)
         }
         return cell
     }
 
     func cellPlayingStop(_ cell: DanmakuCell) {
-        guard enableCellReusable else { return }
-        guard let cs = cell.model?.cellClass else { return }
+        let cls = cell.model?.cellClass
         delegate?.danmakuView(self, didEndDisplaying: cell)
-        guard var array = danmakuPool[NSStringFromClass(cs)] else { return }
-        if array.count < 60 {
-            array.append(cell)
-            danmakuPool[NSStringFromClass(cs)] = array
-        } else {
-            cell.removeFromSuperview()
-        }
+        cell.removeFromTrack()
+        guard enableCellReusable, let cls else { return }
+        let key = NSStringFromClass(cls)
+        guard (danmakuPool[key]?.count ?? 0) < 24 else { return }
+        danmakuPool[key, default: []].append(cell)
     }
 
     @objc
@@ -640,6 +671,6 @@ private extension DanmakuView {
 
     func createPoolIfNeed() {
         guard pool == nil else { return }
-        pool = DanmakuQueuePool(name: "com.DanmakuKit.DanmakuAsynclayer", queueCount: DRAW_DANMAKU_QUEUE_COUNT, qos: .userInitiated)
+        pool = DanmakuQueuePool(name: "com.DanmakuKit.DanmakuAsynclayer", queueCount: DRAW_DANMAKU_QUEUE_COUNT, qos: .utility)
     }
 }

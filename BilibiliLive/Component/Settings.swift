@@ -110,7 +110,7 @@ enum Settings {
     @UserDefault("Settings.autoCDNProbeEnabled", defaultValue: false)
     static var autoCDNProbeEnabled: Bool
 
-    @UserDefault("Settings.danmuMask", defaultValue: true)
+    @UserDefault("Settings.danmuMask", defaultValue: false)
     static var danmuMask: Bool
 
     @UserDefault("Settings.vnMask", defaultValue: false)

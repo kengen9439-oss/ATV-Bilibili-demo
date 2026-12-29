@@ -7,6 +7,7 @@
 
 import AVKit
 import Combine
+import Kingfisher
 import UIKit
 
 struct PlayInfo: Hashable {
@@ -166,6 +167,7 @@ class VideoPlayerViewController: CommonPlayerViewController {
 
     private let playMode: VideoPlayerMode
     private let playContextCache: PlayContextCache?
+    private var initialPlayerInfo: InitialPlayerInfo?
     private let mediaWarmupManager: PlayerMediaWarmupManager?
     private let previewMuted: Bool
     private let viewModel: VideoPlayerViewModel
@@ -186,6 +188,7 @@ class VideoPlayerViewController: CommonPlayerViewController {
     {
         self.playMode = playMode
         self.playContextCache = playContextCache
+        self.initialPlayerInfo = initialPlayerInfo
         self.mediaWarmupManager = mediaWarmupManager
         self.previewMuted = previewMuted
         viewModel = VideoPlayerViewModel(playInfo: playInfo,
@@ -214,6 +217,9 @@ class VideoPlayerViewController: CommonPlayerViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        if playMode != .preview {
+            ImageCache.default.clearMemoryCache()
+        }
         viewModel.sequenceProvider = sequenceProvider
         viewModel.onPlayInfoChanged = { [weak self] info in
             self?.handlePlayInfoChanged(info)
@@ -251,7 +257,18 @@ class VideoPlayerViewController: CommonPlayerViewController {
             view.addGestureRecognizer(press)
         }
 
-        viewModel.load()
+        if let initial = initialPlayerInfo.take(), let playContextCache,
+           playMode != .preview, !currentPlayInfo.isBangumi,
+           initial.aid == currentPlayInfo.aid, initial.cid == currentPlayInfo.cid
+        {
+            Task { [weak self] in
+                await playContextCache.supplyInitialPlayerInfo(initial)
+                guard let self, !self.isStopping else { return }
+                self.viewModel.load()
+            }
+        } else {
+            viewModel.load()
+        }
     }
 
     override func viewDidDisappear(_ animated: Bool) {

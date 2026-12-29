@@ -40,8 +40,8 @@ final class VideoPlayerInfoTabsPlugin: NSObject, CommonPlayerPlugin {
     private let currentPlayInfo: PlayInfo
     private let sequenceProvider: VideoSequenceProvider?
     private let commentsInfoViewController: VideoPlayerCommentsInfoViewController
-    private let uploaderInfoViewController = VideoPlayerDiscoveryInfoViewController(title: DiscoverySource.uploader.tabTitle,
-                                                                                    emptyText: DiscoverySource.uploader.emptyText)
+    private let uploaderInfoViewController = UploaderTabViewController(title: DiscoverySource.uploader.tabTitle,
+                                                                       emptyText: DiscoverySource.uploader.emptyText)
     private let relatedInfoViewController = VideoPlayerDiscoveryInfoViewController(title: DiscoverySource.related.tabTitle,
                                                                                    emptyText: DiscoverySource.related.emptyText)
     private let actionInfoViewController: VideoPlayerActionInfoViewController
@@ -80,10 +80,12 @@ final class VideoPlayerInfoTabsPlugin: NSObject, CommonPlayerPlugin {
             guard currentSequenceKey != playInfo.sequenceKey else { return }
             self.onSelectDiscovery?(playInfo)
         }
-        uploaderInfoViewController.onSelect = onSelect
+        uploaderInfoViewController.content.onSelect = onSelect
+        uploaderInfoViewController.onFirstAppear = { [weak self] in
+            self?.loadUploaderEntriesIfNeeded()
+        }
         relatedInfoViewController.onSelect = onSelect
         refreshDiscoveryTabs()
-        loadUploaderEntriesIfNeeded()
     }
 
     deinit {
@@ -102,18 +104,18 @@ final class VideoPlayerInfoTabsPlugin: NSObject, CommonPlayerPlugin {
     }
 
     func playerWillCleanUp(playerVC: AVPlayerViewController) {
+        uploaderInfoViewController.onFirstAppear = nil
         removeCustomInfoViewControllers()
         uploaderLoadTask?.cancel()
         uploaderLoadTask = nil
     }
 
     private func loadUploaderEntriesIfNeeded() {
-        guard ownerMid > 0 else { return }
-        uploaderLoadTask = Task { [weak self] in
-            guard let self else { return }
+        guard ownerMid > 0, uploaderLoadTask == nil else { return }
+        uploaderLoadTask = Task { @MainActor [weak self, ownerMid] in
             do {
-                let records = try await ApiRequest.requestUpSpaceVideo(mid: self.ownerMid, lastAid: nil, pageSize: 18)
-                guard !Task.isCancelled else { return }
+                let records = try await ApiRequest.requestUpSpaceVideo(mid: ownerMid, lastAid: nil, pageSize: 18)
+                guard let self, !Task.isCancelled else { return }
 
                 var seenAids = Set<Int>()
                 let entries = records.compactMap { record -> PlayInfo? in
@@ -129,24 +131,18 @@ final class VideoPlayerInfoTabsPlugin: NSObject, CommonPlayerPlugin {
                                     coverURL: record.pic)
                 }
 
-                await MainActor.run {
-                    guard !Task.isCancelled else { return }
-                    self.uploaderEntries = Array(entries.prefix(6))
-                    self.refreshDiscoveryTabs()
-                }
+                self.uploaderEntries = Array(entries.prefix(6))
+                self.refreshDiscoveryTabs()
             } catch {
-                guard !Task.isCancelled else { return }
-                await MainActor.run {
-                    guard !Task.isCancelled else { return }
-                    self.uploaderEntries = []
-                    self.refreshDiscoveryTabs()
-                }
+                guard let self, !Task.isCancelled else { return }
+                self.uploaderEntries = []
+                self.refreshDiscoveryTabs()
             }
         }
     }
 
     private func refreshDiscoveryTabs() {
-        uploaderInfoViewController.update(entries: uploaderEntries.prefix(6).map(makeViewEntry(from:)))
+        uploaderInfoViewController.content.update(entries: uploaderEntries.prefix(6).map(makeViewEntry(from:)))
         relatedInfoViewController.update(entries: relatedCandidates.prefix(6).map(makeViewEntry(from:)))
     }
 
@@ -199,6 +195,40 @@ final class VideoPlayerInfoTabsPlugin: NSObject, CommonPlayerPlugin {
                             ownerName: info.ownerName,
                             coverURL: info.pic)
         }
+    }
+}
+
+// AVKit may load the tab's view before revealing it. Only fetch on actual appearance.
+private final class UploaderTabViewController: UIViewController {
+    let content: VideoPlayerDiscoveryInfoViewController
+    var onFirstAppear: (() -> Void)?
+
+    init(title: String, emptyText: String) {
+        content = VideoPlayerDiscoveryInfoViewController(title: title, emptyText: emptyText)
+        super.init(nibName: nil, bundle: nil)
+        self.title = title
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        addChild(content)
+        content.view.frame = view.bounds
+        content.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(content.view)
+        content.didMove(toParent: self)
+        preferredContentSize = content.preferredContentSize
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        let callback = onFirstAppear
+        onFirstAppear = nil
+        callback?()
     }
 }
 
@@ -353,6 +383,7 @@ final class VideoPlayerCommentsInfoViewController: UIViewController {
 
     private let aid: Int
     private var replies = [Replys.Reply]()
+    private var hasRequestedReplies = false
     private var hasLoaded = false
 
     private lazy var collectionView: UICollectionView = {
@@ -394,7 +425,6 @@ final class VideoPlayerCommentsInfoViewController: UIViewController {
         self.aid = aid
         super.init(nibName: nil, bundle: nil)
         title = "评论"
-        loadRepliesIfNeeded()
     }
 
     @available(*, unavailable)
@@ -421,9 +451,17 @@ final class VideoPlayerCommentsInfoViewController: UIViewController {
         updateState()
     }
 
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        loadRepliesIfNeeded()
+    }
+
     private func loadRepliesIfNeeded() {
+        guard !hasRequestedReplies else { return }
+        hasRequestedReplies = true
         guard aid > 0 else {
             hasLoaded = true
+            updateState()
             return
         }
         WebRequest.requestReplys(aid: aid) { [weak self] replys in

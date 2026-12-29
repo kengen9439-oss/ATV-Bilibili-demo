@@ -32,8 +32,10 @@ class DanmakuTextCellModel: DanmakuCellModel, Equatable {
     var isPause = false
 
     func calculateSize() {
-        size = NSString(string: text).boundingRect(with: CGSize(width: CGFloat(Float.infinity
-        ), height: 20), options: [.usesFontLeading, .usesLineFragmentOrigin], attributes: [.font: font], context: nil).size
+        let limit = CGSize(width: CGFloat.greatestFiniteMagnitude, height: ceil(font.lineHeight * 1.5))
+        let rect = NSString(string: text).boundingRect(with: limit, options: [.usesFontLeading, .usesLineFragmentOrigin],
+                                                      attributes: [.font: font], context: nil)
+        size = CGSize(width: ceil(rect.width) + 6, height: ceil(max(rect.height, font.lineHeight)) + 4)
     }
 
     static func == (lhs: DanmakuTextCellModel, rhs: DanmakuTextCellModel) -> Bool {

@@ -5,36 +5,40 @@
 //  Created by yicheng on 2024/5/25.
 //
 
-import AVFoundation
+import AVKit
 import Foundation
 
 class BUpnpPlugin: NSObject, CommonPlayerPlugin {
     let duration: Int?
-    weak var player: AVPlayer?
-    private var observar: Any?
+    private let progressQueue = DispatchQueue(label: "com.bilibililive.upnp.progress", qos: .utility)
+    private weak var observedPlayer: AVPlayer?
+    private var progressObserver: Any?
 
     init(duration: Int?) {
         self.duration = duration
     }
 
     func pause() {
-        player?.pause()
+        observedPlayer?.pause()
     }
 
     func resume() {
-        player?.play()
+        observedPlayer?.play()
     }
 
     func seek(to time: TimeInterval) {
-        player?.seek(to: CMTime(seconds: time, preferredTimescale: 1), toleranceBefore: .zero, toleranceAfter: .zero)
+        observedPlayer?.seek(to: CMTime(seconds: time, preferredTimescale: 1), toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
     func playerWillStart(player: AVPlayer) {
+        removeProgressObserver()
         BiliBiliUpnpDMR.shared.currentPlugin = self
-        self.player = player
+        observedPlayer = player
         guard let duration else { return }
-        observar = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 5, preferredTimescale: 1), queue: .global()) { time in
-            DispatchQueue.main.async {
+        progressObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 5, preferredTimescale: 1), queue: progressQueue) { [weak self, weak player] time in
+            guard time.seconds.isFinite else { return }
+            DispatchQueue.main.async { [weak self, weak player] in
+                guard let self, let player, self.observedPlayer === player, BiliBiliUpnpDMR.shared.currentPlugin === self else { return }
                 BiliBiliUpnpDMR.shared.sendProgress(duration: duration, current: Int(time.seconds))
             }
         }
@@ -64,13 +68,29 @@ class BUpnpPlugin: NSObject, CommonPlayerPlugin {
         }
     }
 
-    func playerDidCleanUp(player: AVPlayer) {
-        if let observar {
-            player.removeTimeObserver(observar)
+    private func removeProgressObserver() {
+        if let progressObserver {
+            observedPlayer?.removeTimeObserver(progressObserver)
         }
-        observar = nil
+        progressObserver = nil
+        observedPlayer = nil
+    }
+
+    private func cleanUp() {
+        removeProgressObserver()
+        guard BiliBiliUpnpDMR.shared.currentPlugin === self else { return }
+        BiliBiliUpnpDMR.shared.currentPlugin = nil
         DispatchQueue.main.async {
+            guard BiliBiliUpnpDMR.shared.currentPlugin == nil else { return }
             BiliBiliUpnpDMR.shared.sendStatus(status: .stop)
         }
+    }
+
+    func playerWillCleanUp(playerVC: AVPlayerViewController) {
+        cleanUp()
+    }
+
+    func playerDidCleanUp(player: AVPlayer) {
+        cleanUp()
     }
 }

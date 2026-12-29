@@ -13,7 +13,12 @@ import UIKit
 protocol DanmuProviderProtocol {
     var observerPlayerTime: Bool { get }
     var onSendTextModel: PassthroughSubject<DanmakuTextCellModel, Never> { get }
+    var onSendTextModels: PassthroughSubject<[DanmakuTextCellModel], Never>? { get }
     func playerTimeChange(time: TimeInterval)
+}
+
+extension DanmuProviderProtocol {
+    var onSendTextModels: PassthroughSubject<[DanmakuTextCellModel], Never>? { nil }
 }
 
 class DanmuViewPlugin: NSObject {
@@ -22,23 +27,46 @@ class DanmuViewPlugin: NSObject {
     init(provider: DanmuProviderProtocol) {
         danmuProvider = provider
         super.init()
-        provider.onSendTextModel
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] in
-                self?.shoot($0)
-            }.store(in: &cancellable)
+    }
+
+    private func bindOverlay() {
+        guard cancellable.isEmpty else { return }
+        danMuView.isHidden = !Defaults.shared.showDanmu
+        if let batches = danmuProvider.onSendTextModels {
+            batches.receive(on: DispatchQueue.main)
+                .sink { [weak self] models in
+                    guard let self, !self.danMuView.isHidden else { return }
+                    for model in models { self.shoot(model) }
+                }.store(in: &cancellable)
+        } else {
+            danmuProvider.onSendTextModel
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] in self?.shoot($0) }
+                .store(in: &cancellable)
+        }
 
         Defaults.shared.$showDanmu
             .receive(on: DispatchQueue.main)
-            .sink {
-                [weak self] in
-                self?.danMuView.isHidden = !$0
+            .sink { [weak self] enabled in
+                guard let self else { return }
+                self.danMuView.isHidden = !enabled
+                if enabled {
+                    self.installTimeObserverIfNeeded()
+                    if (self.currentPlayer?.rate ?? 0) > 0 { self.danMuView.play() }
+                } else {
+                    self.removeTimeObserver()
+                    self.danMuView.pause()
+                    self.danMuView.clean()
+                    self.danMuView.purgePool()
+                    self.danMuView.layer.mask = nil
+                }
             }.store(in: &cancellable)
     }
 
     private let danmuProvider: DanmuProviderProtocol
     private let timeObserverQueue = DispatchQueue(label: "com.bilibililive.danmu.time", qos: .utility)
     private var timeObserver: Any?
+    private var readyForObservation = false
     private weak var currentPlayer: AVPlayer? // 保存当前 player 的弱引用
     private weak var playerVC: AVPlayerViewController?
     private weak var containerView: UIView?
@@ -48,6 +76,7 @@ class DanmuViewPlugin: NSObject {
     private var cancellable = Set<AnyCancellable>()
 
     private func shoot(_ model: DanmakuCellModel) {
+        guard !danMuView.isHidden else { return }
         // 当显示区域小于1时,将底部弹幕转为浮动弹幕
         if danMuView.displayArea < 1, model.type == .bottom {
             if let shootModel = model as? DanmakuTextCellModel {
@@ -63,59 +92,82 @@ class DanmuViewPlugin: NSObject {
 
 extension DanmuViewPlugin: CommonPlayerPlugin {
     func playerDidChange(player: AVPlayer) {
-        // 清理旧的 observer（必须用旧的 player 来移除）
-        if let timeObserver, let currentPlayer {
-            currentPlayer.removeTimeObserver(timeObserver)
-            self.timeObserver = nil
-        }
-
-        // 保存新的 player 引用
+        removeTimeObserver()
+        readyForObservation = false
         currentPlayer = player
-
-        // 清空当前显示的弹幕，准备重新同步
+        // A quality or CDN change replaces the player but reuses the plugin.
+        if danMuView.superview == nil, let container = playerVC?.contentOverlayView {
+            addViewToPlayerOverlay(container: container)
+        }
         danMuView.clean()
+        danMuView.layer.mask = nil
     }
 
     func playerWillStart(player: AVPlayer) {
-        guard danmuProvider.observerPlayerTime else {
-            return
-        }
-
-        // 清理旧的 observer（如果有）
-        if let timeObserver, let currentPlayer {
-            currentPlayer.removeTimeObserver(timeObserver)
-            self.timeObserver = nil
-        }
-
-        // 保存新的 player 引用
+        removeTimeObserver()
         currentPlayer = player
+        readyForObservation = true
+        installTimeObserverIfNeeded()
+    }
 
-        // 添加新的 observer 并保存引用（0.2s 平滑轮询，避免 1s 齐射顿挫）
+    private func removeTimeObserver() {
+        if let timeObserver { currentPlayer?.removeTimeObserver(timeObserver) }
+        timeObserver = nil
+    }
+
+    private func installTimeObserverIfNeeded() {
+        guard readyForObservation, timeObserver == nil, danmuProvider.observerPlayerTime,
+              !danMuView.isHidden, let player = currentPlayer else { return }
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 5),
                                                       queue: timeObserverQueue)
         { [weak self] time in
-            guard let self else { return }
-            if !Defaults.shared.showDanmu { return }
-            let seconds = time.seconds
-            danmuProvider.playerTimeChange(time: seconds)
+            self?.danmuProvider.playerTimeChange(time: time.seconds)
         }
     }
 
     func playerDidLoad(playerVC: AVPlayerViewController) {
         self.playerVC = playerVC
+        // Live can finish starting before the WebSocket plugin is installed.
+        if let player = playerVC.player {
+            playerDidChange(player: player)
+            if player.currentItem?.status == .readyToPlay { playerWillStart(player: player) }
+            if player.timeControlStatus == .playing { playerDidStart(player: player) }
+        }
+    }
+
+    func playerWillCleanUp(playerVC: AVPlayerViewController) {
+        cleanUpOverlay()
+        self.playerVC = nil
     }
 
     func playerDidCleanUp(player: AVPlayer) {
-        if let timeObserver {
-            player.removeTimeObserver(timeObserver)
-            self.timeObserver = nil
-        }
+        cleanUpOverlay()
+    }
+
+    private func cleanUpOverlay() {
+        removeTimeObserver()
+        readyForObservation = false
+        currentPlayer = nil
+        cancellable.removeAll()
         toastHideWorkItem?.cancel()
         toastHideWorkItem = nil
-        currentPlayer = nil
+        removeToast()
+        danMuView.stop()
+        danMuView.clean()
+        danMuView.purgePool()
+        danMuView.layer.mask = nil
+        danMuView.removeFromSuperview()
+        containerView = nil
+    }
+
+    private func removeToast() {
+        toastView?.removeFromSuperview()
+        toastView = nil
+        toastLabel = nil
     }
 
     func addViewToPlayerOverlay(container: UIView) {
+        bindOverlay()
         containerView = container
         container.addSubview(danMuView)
         danMuView.isUserInteractionEnabled = false
@@ -129,6 +181,7 @@ extension DanmuViewPlugin: CommonPlayerPlugin {
     }
 
     func playerDidStart(player: AVPlayer) {
+        guard !danMuView.isHidden else { return }
         danMuView.play()
     }
 
@@ -175,10 +228,13 @@ extension DanmuViewPlugin: CommonPlayerPlugin {
         }
 
         let workItem = DispatchWorkItem { [weak self] in
+            guard let toast = self?.toastView else { return }
             UIView.animate(withDuration: 0.25, animations: {
-                self?.toastView?.alpha = 0
-            }, completion: { _ in
-                self?.toastView?.isHidden = true
+                toast.alpha = 0
+            }, completion: { [weak self] finished in
+                guard finished, self?.toastView === toast, toast.alpha == 0 else { return }
+                self?.removeToast()
+                self?.toastHideWorkItem = nil
             })
         }
         toastHideWorkItem = workItem
@@ -259,8 +315,9 @@ extension DanmuViewPlugin: CommonPlayerPlugin {
                                   state: Settings.danmuMask ? .on : .off)
         { [weak self] _ in
             Settings.danmuMask.toggle()
+            if !Settings.danmuMask { self?.danMuView.layer.mask = nil }
             self?.refreshPlayerMenus()
-            self?.showToast(Settings.danmuMask ? "防挡弹幕已开启（下个视频生效）" : "防挡弹幕已关闭（下个视频生效）")
+            self?.showToast(Settings.danmuMask ? "防挡弹幕已开启（下个视频生效）" : "防挡弹幕已关闭")
         }
 
         let removeDupToggle = UIAction(title: "过滤重复弹幕",

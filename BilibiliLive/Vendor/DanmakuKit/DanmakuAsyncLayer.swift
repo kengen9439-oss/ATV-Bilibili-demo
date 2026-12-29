@@ -27,12 +27,17 @@ class Sentinel {
 var pool: DanmakuQueuePool!
 
 class DanmakuAsyncLayer: CALayer {
-    /// When true, it is drawn asynchronously and is ture by default.
+    public typealias DisplayTask = (_ context: CGContext, _ size: CGSize, _ isCancelled: () -> Bool) -> Void
+
+    /// When true, draw asynchronously.
     public var displayAsync = true
 
     public var willDisplay: ((_ layer: DanmakuAsyncLayer) -> Void)?
 
-    public var displaying: ((_ context: CGContext, _ size: CGSize, _ isCancelled: () -> Bool) -> Void)?
+    public var displaying: DisplayTask?
+
+    /// Called on the main thread to capture a draw operation independent of cell reuse.
+    public var makeDisplayTask: (() -> DisplayTask?)?
 
     public var didDisplay: ((_ layer: DanmakuAsyncLayer, _ finished: Bool) -> Void)?
 
@@ -40,7 +45,11 @@ class DanmakuAsyncLayer: CALayer {
 
     override init() {
         super.init()
+        #if os(tvOS)
+        contentsScale = 1.0
+        #else
         contentsScale = UIScreen.main.scale
+        #endif
     }
 
     override init(layer: Any) {
@@ -49,10 +58,18 @@ class DanmakuAsyncLayer: CALayer {
 
     required init?(coder: NSCoder) {
         super.init(coder: coder)
+        #if os(tvOS)
+        contentsScale = 1.0
+        #endif
     }
 
     deinit {
         sentinel.increase()
+    }
+
+    public func cancelPendingDisplay() {
+        sentinel.increase()
+        contents = nil
     }
 
     override func setNeedsDisplay() {
@@ -63,32 +80,42 @@ class DanmakuAsyncLayer: CALayer {
     }
 
     override func display() {
+        guard Thread.isMainThread else {
+            let value = sentinel.getValue()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.sentinel.getValue() == value else { return }
+                self.display(async: self.displayAsync)
+            }
+            return
+        }
         display(async: displayAsync)
     }
 
     private func display(async: Bool) {
-        guard displaying != nil else {
-            willDisplay?(self)
+        sentinel.increase()
+        willDisplay?(self)
+        let drawBlock = makeDisplayTask == nil ? displaying : makeDisplayTask?()
+        guard let drawBlock else {
             contents = nil
             didDisplay?(self, true)
             return
         }
 
+        let size = bounds.size
+        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else {
+            didDisplay?(self, false)
+            return
+        }
         if async {
-            willDisplay?(self)
+            let sentinel = self.sentinel
             let value = sentinel.getValue()
             let isCancelled = { () -> Bool in
-                return value != self.sentinel.getValue()
-            }
-            let size = bounds.size
-            guard size.width > 0, size.height > 0 else {
-                didDisplay?(self, false)
-                return
+                return value != sentinel.getValue()
             }
             let scale = contentsScale
             let opaque = isOpaque
             let backgroundColor = (opaque && self.backgroundColor != nil) ? self.backgroundColor : nil
-            pool.queue.async {
+            pool.queue.async { [weak self] in
                 guard !isCancelled() else { return }
                 let format = UIGraphicsImageRendererFormat.preferred()
                 format.opaque = opaque
@@ -108,39 +135,24 @@ class DanmakuAsyncLayer: CALayer {
                         }
                         rendererContext.cgContext.restoreGState()
                     }
-                    self.displaying?(rendererContext.cgContext, size, isCancelled)
+                    drawBlock(rendererContext.cgContext, size, isCancelled)
                 }
-                if isCancelled() {
-                    DispatchQueue.main.async {
-                        self.didDisplay?(self, false)
-                    }
-                    return
-                }
-                DispatchQueue.main.async {
-                    if isCancelled() {
-                        self.didDisplay?(self, false)
-                    } else {
-                        self.contents = image.cgImage
-                        self.didDisplay?(self, true)
-                    }
+                guard !isCancelled() else { return }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, !isCancelled() else { return }
+                    self.contents = image.cgImage
+                    self.didDisplay?(self, true)
                 }
             }
 
         } else {
-            sentinel.increase()
-            willDisplay?(self)
-            let size = bounds.size
-            guard size.width > 0, size.height > 0 else {
-                didDisplay?(self, false)
-                return
-            }
             let format = UIGraphicsImageRendererFormat.preferred()
             format.opaque = isOpaque
             format.scale = contentsScale
             format.preferredRange = .standard
             let render = UIGraphicsImageRenderer(size: size, format: format)
             let image = render.image { rendererContext in
-                displaying?(rendererContext.cgContext, size, { () -> Bool in return false })
+                drawBlock(rendererContext.cgContext, size, { false })
             }
             contents = image.cgImage
             didDisplay?(self, true)
