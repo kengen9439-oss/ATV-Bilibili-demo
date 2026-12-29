@@ -301,8 +301,9 @@ final class VideoPlayerActionInfoViewController: UIViewController {
 
     private func updateCount(for kind: ActionKind, delta: Int) {
         guard let index = entries.firstIndex(where: { $0.kind == kind }) else { return }
-        let currentCount = entries[index].countValue ?? 0
-        let nextCount = max(0, currentCount + delta)
+        let currentCount = max(0, entries[index].countValue ?? 0)
+        let (sum, overflow) = currentCount.addingReportingOverflow(delta)
+        let nextCount = overflow ? currentCount : max(0, sum)
         entries[index].countValue = nextCount
         entries[index].valueText = nextCount.numberString()
     }
@@ -331,9 +332,9 @@ final class VideoPlayerActionInfoViewController: UIViewController {
         collectionView.reloadData()
 
         let nextState = entries[index].isOn
-        Task { [weak self] in
+        Task { [weak self, aid] in
+            let success = await WebRequest.requestLike(aid: aid, like: nextState)
             guard let self else { return }
-            let success = await WebRequest.requestLike(aid: self.aid, like: nextState)
             await MainActor.run {
                 self.inFlightKinds.remove(.like)
                 guard !success else { return }
@@ -350,11 +351,10 @@ final class VideoPlayerActionInfoViewController: UIViewController {
         inFlightKinds.insert(.favorite)
 
         Task { [weak self] in
+            let list = try? await WebRequest.requestFavVideosList()
             guard let self else { return }
-            guard let favList = try? await WebRequest.requestFavVideosList() else {
-                _ = await MainActor.run {
-                    self.inFlightKinds.remove(.favorite)
-                }
+            guard let favList = list, self.viewIfLoaded?.window != nil, !self.isBeingDismissed else {
+                self.inFlightKinds.remove(.favorite)
                 return
             }
 
@@ -409,9 +409,7 @@ final class VideoPlayerActionInfoViewController: UIViewController {
         while let parent = presenter.parent, parent.viewIfLoaded?.window != nil {
             presenter = parent
         }
-        while let presented = presenter.presentedViewController {
-            presenter = presented
-        }
+        guard !presenter.isBeingDismissed, presenter.presentedViewController == nil else { return nil }
         return presenter
     }
 }
@@ -438,6 +436,7 @@ extension VideoPlayerActionInfoViewController: UICollectionViewDataSource, UICol
     }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        guard entries.indices.contains(indexPath.item) else { return }
         let entry = entries[indexPath.item]
         switch entry.kind {
         case .follow:

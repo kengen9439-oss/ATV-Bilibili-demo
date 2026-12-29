@@ -5,6 +5,7 @@
 //  Created by yicheng on 2022/10/29.
 //
 
+import SnapKit
 import UIKit
 
 class BLSettingLineCollectionViewCell: BLMotionCollectionViewCell {

@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import SnapKit
 import UIKit
 
 class CategoryViewController: UIViewController, BLTabBarContentVCProtocol {
@@ -29,16 +30,11 @@ class CategoryViewController: UIViewController, BLTabBarContentVCProtocol {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .clear
-        if categories.isEmpty {
-        } else {
-            initTypeCollectionView()
-        }
+        initTypeCollectionView()
     }
 
     func initTypeCollectionView() {
-        if typeCollectionView != nil {
-            return
-        }
+        guard !categories.isEmpty, typeCollectionView == nil else { return }
         typeCollectionView = UICollectionView(frame: .zero, collectionViewLayout: BLSettingLineCollectionViewCell.makeLayout())
         typeCollectionView.backgroundColor = .clear
         typeCollectionView.clipsToBounds = false
@@ -72,6 +68,7 @@ class CategoryViewController: UIViewController, BLTabBarContentVCProtocol {
     }
 
     func setViewController(vc: UIViewController) {
+        guard vc !== currentViewController else { return }
         currentViewController?.willMove(toParent: nil)
         currentViewController?.view.removeFromSuperview()
         currentViewController?.removeFromParent()
@@ -94,6 +91,7 @@ extension CategoryViewController: UICollectionViewDataSource {
 
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "cell", for: indexPath) as! BLSettingLineCollectionViewCell
+        guard categories.indices.contains(indexPath.item) else { return cell }
         cell.titleLabel.text = categories[indexPath.item].title
         return cell
     }
@@ -101,6 +99,7 @@ extension CategoryViewController: UICollectionViewDataSource {
 
 extension CategoryViewController: UICollectionViewDelegate {
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        guard categories.indices.contains(indexPath.item) else { return }
         setViewController(vc: categories[indexPath.item].contentVC)
     }
 
@@ -108,7 +107,8 @@ extension CategoryViewController: UICollectionViewDelegate {
         if Settings.sideMenuAutoSelectChange == false {
             return
         }
-        guard let nextFocusedIndexPath = context.nextFocusedIndexPath else {
+        guard let nextFocusedIndexPath = context.nextFocusedIndexPath,
+              categories.indices.contains(nextFocusedIndexPath.item) else {
             return
         }
         let categoryModel = categories[nextFocusedIndexPath.item]

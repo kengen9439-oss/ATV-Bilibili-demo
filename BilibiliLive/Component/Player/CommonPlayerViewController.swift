@@ -6,6 +6,7 @@
 //
 
 import AVKit
+import SnapKit
 import UIKit
 
 class CommonPlayerViewController: UIViewController {
@@ -27,10 +28,14 @@ class CommonPlayerViewController: UIViewController {
     private var isRestoringFromPip = false
     private var isTransportBarVisible = false
 
+    var isPictureInPictureRunning: Bool {
+        PipRecorder.shared.playingPipViewController.contains { $0 === self }
+    }
+
     var isPlayingWithHiddenTransportBar: Bool {
         playerVC.player?.timeControlStatus == .playing &&
             !isTransportBarVisible &&
-            !PipRecorder.shared.playingPipViewController.contains { $0 === self }
+            !isPictureInPictureRunning
     }
 
     /// 新 AVPlayerItem ready 后是否自动 play。换 CDN host 等场景可临时关掉，由调用方按用户暂停状态决定是否续播。
@@ -40,7 +45,19 @@ class CommonPlayerViewController: UIViewController {
     var allowsPictureInPicturePlayback = true
 
     deinit {
-        cleanUpPlayerOnExit(force: true)
+        if let playToEndObserver { NotificationCenter.default.removeObserver(playToEndObserver) }
+        if let playbackStalledObserver { NotificationCenter.default.removeObserver(playbackStalledObserver) }
+        // The last owner can be a background task. Never capture a deinitializing controller.
+        MainActor.callSafely { [playerVC, activePlugins] in
+            let player = playerVC.player
+            player?.pause()
+            activePlugins.forEach { $0.playerWillCleanUp(playerVC: playerVC) }
+            if let player {
+                activePlugins.forEach { $0.playerDidCleanUp(player: player) }
+                player.replaceCurrentItem(with: nil)
+            }
+            playerVC.player = nil
+        }
     }
 
     override func viewDidLoad() {
@@ -83,7 +100,10 @@ class CommonPlayerViewController: UIViewController {
         if activePlugins.contains(where: { $0 == plugin }) {
             return
         }
-        plugin.addViewToPlayerOverlay(container: playerVC.contentOverlayView!)
+        playerVC.loadViewIfNeeded()
+        if let overlay = playerVC.contentOverlayView {
+            plugin.addViewToPlayerOverlay(container: overlay)
+        }
         activePlugins.append(plugin)
         plugin.playerDidLoad(playerVC: playerVC)
         if playerVC.transportBarCustomMenuItems.isEmpty == false {
@@ -174,7 +194,6 @@ class CommonPlayerViewController: UIViewController {
     }
 
     private func cleanUpPlayerOnExit(force: Bool = false) {
-        let isPictureInPictureRunning = PipRecorder.shared.playingPipViewController.contains { $0.playerVC == playerVC }
         let shouldCleanUp = force || ((isBeingDismissed || isMovingFromParent || navigationController?.isBeingDismissed == true) && !isPictureInPictureRunning)
         guard shouldCleanUp else { return }
 
@@ -399,7 +418,7 @@ extension CommonPlayerViewController: AVPlayerViewControllerDelegate {
         PipRecorder.shared.playingPipViewController.removeAll { $0.playerVC == playerViewController }
         if !isRestoringFromPip {
             // 用户点 ✕ 关闭 PiP，清理资源
-            cleanUpPlayerOnExit(force: true)
+            stopPlayback()
         }
         isRestoringFromPip = false
     }
@@ -407,17 +426,30 @@ extension CommonPlayerViewController: AVPlayerViewControllerDelegate {
     @objc func playerViewController(_ playerViewController: AVPlayerViewController,
                                     restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void)
     {
-        isRestoringFromPip = true
-        let presentedViewController = UIViewController.topMostViewController()
-        guard let containerPlayer = PipRecorder.shared.playingPipViewController.first(where: { $0.playerVC == playerViewController }) else {
+        guard let presentedViewController = UIViewController.topMostViewController(),
+              presentedViewController.viewIfLoaded?.window != nil,
+              !presentedViewController.isBeingDismissed, !presentedViewController.isBeingPresented,
+              let containerPlayer = PipRecorder.shared.playingPipViewController.first(where: { $0.playerVC == playerViewController }) else {
+            isRestoringFromPip = false
             completionHandler(false)
             return
         }
-        if presentedViewController is CommonPlayerViewController {
-            let parent = presentedViewController.presentingViewController
+        isRestoringFromPip = true
+        if presentedViewController === containerPlayer {
+            completionHandler(true)
+        } else if presentedViewController is CommonPlayerViewController {
+            guard let parent = presentedViewController.presentingViewController else {
+                isRestoringFromPip = false
+                completionHandler(false)
+                return
+            }
             presentedViewController.dismiss(animated: false) {
-                parent?.present(containerPlayer, animated: false)
-                completionHandler(true)
+                guard parent.viewIfLoaded?.window != nil, parent.presentedViewController == nil else {
+                    self.isRestoringFromPip = false
+                    completionHandler(false)
+                    return
+                }
+                parent.present(containerPlayer, animated: false) { completionHandler(true) }
             }
         } else {
             presentedViewController.present(containerPlayer, animated: false) {

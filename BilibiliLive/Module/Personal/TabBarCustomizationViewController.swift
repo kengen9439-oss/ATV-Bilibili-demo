@@ -122,7 +122,7 @@ class TabBarCustomizationViewController: UIViewController {
     // MARK: - Editing
 
     private func startEditing() {
-        guard let ip = focusedIndexPath,
+        guard pendingFocusIndexPath == nil, let ip = focusedIndexPath,
               let p = placement(at: ip)
         else { return }
         editingPage = p.page
@@ -134,32 +134,24 @@ class TabBarCustomizationViewController: UIViewController {
         editingPage = nil
         updateHintLabel()
         commitIfNeeded()
+        guard pendingFocusIndexPath == nil else { return }
         collectionView.reconfigureItems(at: collectionView.indexPathsForVisibleItems)
     }
 
     // MARK: - Move
 
-    private func moveEditingItem(from: IndexPath, to: IndexPath) -> Bool {
-        guard var editItem = placement(at: from) else { return false }
+    private func canMoveEditingItem(from: IndexPath, to: IndexPath) -> Bool {
+        guard from != to, pendingFocusIndexPath == nil, presentedViewController == nil,
+              let editItem = placement(at: from), editItem.page == editingPage, placement(at: to) != nil else { return false }
 
         let tabBarCount = tabbarPlacements.count
 
         let fromSection = pageSection(for: from)
         let toSection = pageSection(for: to)
 
-        if toSection == fromSection {
-            // 同一层
-            switch fromSection {
-            case .tabBar:
-                tabbarPlacements.swapAt(from.item, to.item)
-            case .personal:
-                minePlacements.swapAt(from.item, to.item)
-            }
-            return true
-        }
+        if toSection == fromSection { return true }
 
         // 不同层
-        editItem.section = toSection
         switch toSection {
         case .tabBar:
             if tabBarCount >= 8 {
@@ -168,10 +160,6 @@ class TabBarCustomizationViewController: UIViewController {
                 present(alert, animated: true)
                 return false
             }
-            minePlacements.remove(at: from.item)
-            tabbarPlacements.insert(editItem, at: to.item)
-            print(minePlacements)
-            print(tabbarPlacements)
         case .personal:
             if editItem.page.isFixedInTabBar {
                 let alert = UIAlertController(title: "该项目只允许在导航栏展示", message: nil, preferredStyle: .alert)
@@ -185,8 +173,6 @@ class TabBarCustomizationViewController: UIViewController {
                 present(alert, animated: true)
                 return false
             }
-            tabbarPlacements.remove(at: from.item)
-            minePlacements.insert(editItem, at: to.item)
         }
         return true
     }
@@ -254,9 +240,9 @@ class TabBarCustomizationViewController: UIViewController {
 
     @objc
     private func didTapRestoreDefault() {
-        if editingPage != nil {
-            stopEditing()
-        }
+        guard pendingFocusIndexPath == nil else { return }
+        editingPage = nil
+        focusedIndexPath = nil
         let placements = Settings.defaultPlacements
         tabbarPlacements = placements.filter { $0.section == .tabBar }
         minePlacements = placements.filter { $0.section == .personal }
@@ -272,10 +258,13 @@ class TabBarCustomizationViewController: UIViewController {
     }
 
     private func placement(at indexPath: IndexPath) -> Settings.TabBarPagePlacement? {
+        guard (0...1).contains(indexPath.section) else { return nil }
         switch pageSection(for: indexPath) {
         case .tabBar:
+            guard tabbarPlacements.indices.contains(indexPath.item) else { return nil }
             return tabbarPlacements[indexPath.item]
         case .personal:
+            guard minePlacements.indices.contains(indexPath.item) else { return nil }
             return minePlacements[indexPath.item]
         }
     }
@@ -337,19 +326,28 @@ extension TabBarCustomizationViewController: UICollectionViewDelegate {
         if let from = context.previouslyFocusedIndexPath,
            let to = context.nextFocusedIndexPath
         {
-            if pendingFocusIndexPath == from {
-                return false
-            }
+            guard canMoveEditingItem(from: from, to: to) else { return false }
             pendingFocusIndexPath = to
 
-            if moveEditingItem(from: from, to: to) == false {
-                return false
-            }
             collectionView.performBatchUpdates {
+                // A focus jump may span several items. Match moveItem's remove/insert semantics.
+                var item = self.pageSection(for: from) == .tabBar
+                    ? self.tabbarPlacements.remove(at: from.item)
+                    : self.minePlacements.remove(at: from.item)
+                item.section = self.pageSection(for: to)
+                if item.section == .tabBar {
+                    self.tabbarPlacements.insert(item, at: to.item)
+                } else {
+                    self.minePlacements.insert(item, at: to.item)
+                }
                 collectionView.moveItem(at: from, to: to)
-
             } completion: { [weak self] _ in
-                self?.pendingFocusIndexPath = nil
+                guard let self else { return }
+                self.pendingFocusIndexPath = nil
+                self.focusedIndexPath = to
+                if self.editingPage == nil {
+                    collectionView.reconfigureItems(at: collectionView.indexPathsForVisibleItems)
+                }
             }
         }
         return false
@@ -360,9 +358,6 @@ extension TabBarCustomizationViewController: UICollectionViewDelegate {
                         with coordinator: UIFocusAnimationCoordinator)
     {
         focusedIndexPath = context.nextFocusedIndexPath
-        if focusedIndexPath == pendingFocusIndexPath {
-            pendingFocusIndexPath = nil
-        }
     }
 }
 

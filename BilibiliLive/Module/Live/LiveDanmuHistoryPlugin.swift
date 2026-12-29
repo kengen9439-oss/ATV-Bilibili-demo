@@ -30,6 +30,15 @@ class LiveDanmuHistoryPlugin: NSObject, CommonPlayerPlugin {
         swipeGesture = swipe
     }
 
+    func playerWillCleanUp(playerVC: AVPlayerViewController) {
+        if let swipeGesture {
+            swipeGesture.view?.removeGestureRecognizer(swipeGesture)
+            swipeGesture.delegate = nil
+        }
+        swipeGesture = nil
+        self.playerVC = nil
+    }
+
     func addMenuItems(current: inout [UIMenuElement]) -> [UIMenuElement] {
         let action = UIAction(title: "弹幕历史", image: UIImage(systemName: "text.bubble")) { [weak self] _ in
             self?.showHistory()
@@ -251,8 +260,10 @@ extension LiveDanmuHistoryViewController: UITableViewDataSource, UITableViewDele
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: "cell", for: indexPath) as! LiveDanmuHistoryCell
-        cell.update(with: store.items[indexPath.row])
+        let cell = tableView.dequeueReusableCell(withIdentifier: "cell", for: indexPath)
+        if store.items.indices.contains(indexPath.row) {
+            (cell as? LiveDanmuHistoryCell)?.update(with: store.items[indexPath.row])
+        }
         return cell
     }
 
@@ -388,6 +399,7 @@ class LiveDanmuHistoryCell: UITableViewCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         avatarView.kf.cancelDownloadTask()
+        avatarView.image = nil
     }
 
     override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {

@@ -7,6 +7,7 @@
 
 import SnapKit
 import TVUIKit
+import UIKit
 
 @IBDesignable
 @MainActor
@@ -187,6 +188,17 @@ class BLButton: UIControl {
         }
     }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if layer.shadowOpacity > 0 { updateShadowPath() }
+    }
+
+    private func updateShadowPath() {
+        let rect = effectView.frame
+        guard !rect.isEmpty, layer.shadowPath?.boundingBoxOfPath != rect else { return }
+        layer.shadowPath = UIBezierPath(roundedRect: rect, cornerRadius: effectView.layer.cornerRadius).cgPath
+    }
+
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         super.pressesEnded(presses, with: event)
         if presses.first?.type == .select {
@@ -206,6 +218,7 @@ class BLButton: UIControl {
                 self.transform = CGAffineTransformTranslate(self.transform, 0, -scaleDiff)
                 self.effectView.layer.borderWidth = 2.0
                 self.effectView.layer.borderColor = BLTheme.focusBorder.cgColor
+                self.updateShadowPath()
                 self.layer.shadowColor = BLTheme.focusGlowColor.cgColor
                 self.layer.shadowOffset = CGSizeMake(0, 10)
                 self.layer.shadowOpacity = BLTheme.focusShadowOpacity

@@ -11,10 +11,12 @@ import SnapKit
 import UIKit
 
 class UpSpaceViewController: StandardVideoCollectionViewController<ApiRequest.UpSpaceListData> {
-    var mid: Int!
+    var mid: Int?
 
     private var lastAid: Int?
     private var sortByPlayCount = false
+    private var committedSort = false
+    private weak var visibleHeader: UpSpaceTitleSupplementaryView?
     private var info: WebRequest.UpSpaceInfo?
     private var relation: WebRequest.UpSpaceRelation?
     private let blockedMessageLabel = UILabel()
@@ -29,11 +31,14 @@ class UpSpaceViewController: StandardVideoCollectionViewController<ApiRequest.Up
             viewType: UpSpaceTitleSupplementaryView.self,
             estimatedHeight: 156
         ) { [weak self] headerView, indexPath in
+            self?.visibleHeader = headerView
             headerView.nameLabel.text = self?.info?.name ?? "-"
             headerView.despLabel.text = self?.info?.sign ?? "-"
-            if let avatar = self?.info?.avatar(size: 240) {
-                headerView.imageView.kf.setImage(with: avatar, options: [.processor(DownsamplingImageProcessor(size: CGSize(width: 80, height: 80))), .processor(RoundCornerImageProcessor(radius: .widthFraction(0.5))), .cacheSerializer(FormatIndicatedCacheSerializer.png)])
-            }
+            let processor = DownsamplingImageProcessor(size: CGSize(width: 100, height: 100))
+                |> RoundCornerImageProcessor(radius: .widthFraction(0.5))
+            headerView.imageView.kf.cancelDownloadTask()
+            headerView.imageView.kf.setImage(with: self?.info?.avatar(size: 240),
+                                             options: [.processor(processor), .cacheSerializer(FormatIndicatedCacheSerializer.png)])
             headerView.mid = self?.mid
             headerView.followButton.isOn = self?.info?.is_followed ?? false
             headerView.blockButton.isOn = self?.relation?.is_blocked ?? false
@@ -72,25 +77,38 @@ class UpSpaceViewController: StandardVideoCollectionViewController<ApiRequest.Up
     }
 
     override func request(page: Int) async throws -> [ApiRequest.UpSpaceListData] {
-        if page == 1 { lastAid = nil }
-
-        async let infoTask = WebRequest.requestUpSpaceInfo(mid: mid)
-        async let relationTask = WebRequest.requestUpSpaceRelation(mid: mid)
-
-        info = try await infoTask
-        relation = try await relationTask
-
-        // Update UI on main thread
-        await MainActor.run {
+        guard let mid, mid > 0 else { return [] }
+        let sort = page == 1 ? sortByPlayCount : committedSort
+        var completed = false
+        defer {
+            if page == 1, !completed, !Task.isCancelled {
+                sortByPlayCount = committedSort
+                visibleHeader?.sortButton.isOn = committedSort
+            }
+        }
+        if page == 1 {
+            async let infoTask = WebRequest.requestUpSpaceInfo(mid: mid)
+            async let relationTask = WebRequest.requestUpSpaceRelation(mid: mid)
+            let (newInfo, newRelation) = try await (infoTask, relationTask)
+            try Task.checkCancellation()
+            info = newInfo
+            relation = newRelation
             updateBlockedState()
         }
 
         // If user is blocked, return empty array
         if relation?.is_blocked == true {
+            committedSort = sort
+            completed = true
+            lastAid = nil
             return []
         }
 
-        let res = try await ApiRequest.requestUpSpaceVideo(mid: mid, lastAid: lastAid, order: sortByPlayCount ? "click" : "pubdate")
+        let res = try await ApiRequest.requestUpSpaceVideo(mid: mid, lastAid: page == 1 ? nil : lastAid,
+                                                          order: sort ? "click" : "pubdate")
+        try Task.checkCancellation()
+        committedSort = sort
+        completed = true
         lastAid = res.last?.aid
         return res
     }

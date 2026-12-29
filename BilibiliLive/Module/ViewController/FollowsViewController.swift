@@ -89,8 +89,9 @@ final class FollowsViewController: UIViewController, BLTabBarContentVCProtocol {
 }
 
 final class FollowsGridViewController: StandardVideoCollectionViewController<DynamicFeedData> {
-    var lastOffset = ""
+    private var lastOffset = ""
     private var nextSourcePage = 1
+    private var hasMore = true
 
     override func setupCollectionView() {
         super.setupCollectionView()
@@ -98,22 +99,23 @@ final class FollowsGridViewController: StandardVideoCollectionViewController<Dyn
     }
 
     override func request(page: Int) async throws -> [DynamicFeedData] {
-        if page == 1 {
-            lastOffset = ""
-            nextSourcePage = 1
-        }
-
+        guard page == 1 || hasMore else { return [] }
+        var offset = page == 1 ? "" : lastOffset
+        var sourcePage = page == 1 ? 1 : nextSourcePage
         for _ in 0..<6 {
             try Task.checkCancellation()
-            let requestedOffset = lastOffset
-            let info = try await WebRequest.requestFollowsFeed(offset: requestedOffset, page: nextSourcePage)
+            let info = try await WebRequest.requestFollowsFeed(offset: offset, page: sourcePage)
             try Task.checkCancellation()
-            nextSourcePage += 1
-            lastOffset = info.offset
-            Logger.debug("request page\(nextSourcePage - 1) get count:\(info.videoFeeds.count) next offset:\(info.offset)")
-            if !info.videoFeeds.isEmpty || !info.has_more || info.offset == requestedOffset {
-                return info.videoFeeds
+            sourcePage += 1
+            let feeds = info.videoFeeds
+            let canContinue = info.has_more && info.offset != offset
+            if !feeds.isEmpty || !canContinue {
+                nextSourcePage = sourcePage
+                lastOffset = info.offset
+                hasMore = canContinue
+                return feeds
             }
+            offset = info.offset
         }
         return []
     }
@@ -176,6 +178,7 @@ final class FollowsFeedFlowDataSource: FeedFlowDataSource {
                                                    startingPage: 1,
                                                    startingHasMore: true,
                                                    seenItemKeys: [])
+        try Task.checkCancellation()
         commit(result)
         return result.items
     }
@@ -187,6 +190,7 @@ final class FollowsFeedFlowDataSource: FeedFlowDataSource {
                                                    startingPage: nextPage,
                                                    startingHasMore: hasMore,
                                                    seenItemKeys: seenItemKeys)
+        try Task.checkCancellation()
         commit(result)
         return result.items
     }

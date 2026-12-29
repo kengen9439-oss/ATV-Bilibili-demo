@@ -166,6 +166,7 @@ extension AccountSwitcherViewController: UICollectionViewDataSource {
         switch section {
         case .accounts:
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: AccountSwitcherCell.reuseIdentifier, for: indexPath) as! AccountSwitcherCell
+            guard accounts.indices.contains(indexPath.item) else { return cell }
             let account = accounts[indexPath.item]
             cell.configure(with: account, active: account.profile.mid == AccountManager.shared.activeAccount?.profile.mid)
             return cell
@@ -178,9 +179,10 @@ extension AccountSwitcherViewController: UICollectionViewDataSource {
 
 extension AccountSwitcherViewController: UICollectionViewDelegate {
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        guard let section = Section(rawValue: indexPath.section) else { return }
+        guard !isBeingDismissed, let section = Section(rawValue: indexPath.section) else { return }
         switch section {
         case .accounts:
+            guard accounts.indices.contains(indexPath.item) else { return }
             let account = accounts[indexPath.item]
             guard account.profile.mid != AccountManager.shared.activeAccount?.profile.mid else { return }
             switchToAccount(account)
@@ -210,6 +212,7 @@ private final class AccountSwitcherCell: UICollectionViewCell {
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        avatarView.kf.cancelDownloadTask()
         avatarView.image = nil
         badgeLabel.isHidden = true
         avatarView.backgroundColor = .clear
@@ -286,7 +289,7 @@ private final class AccountSwitcherCell: UICollectionViewCell {
     func configure(with account: AccountManager.Account, active: Bool) {
         nameLabel.text = account.profile.username
         if let url = URL(string: account.profile.avatar), !account.profile.avatar.isEmpty {
-            avatarView.kf.setImage(with: url)
+            avatarView.kf.setImage(with: url, options: [.processor(DownsamplingImageProcessor(size: CGSize(width: 160, height: 160)))])
         } else {
             avatarView.image = UIImage(systemName: "person.crop.circle.fill")
             avatarView.tintColor = UIColor.white.withAlphaComponent(0.8)

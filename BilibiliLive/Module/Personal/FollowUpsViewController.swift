@@ -10,17 +10,17 @@ import MarqueeLabel
 import SnapKit
 import UIKit
 
-class FollowUpsViewController: UIViewController {
+class FollowUpsViewController: UIViewController, BLTabBarContentVCProtocol {
     var collectionView: UICollectionView!
-    var follows = [WebRequest.FollowingUser]() {
-        didSet {
-            collectionView.reloadData()
-        }
+    private var follows = [WebRequest.FollowingUser]()
+    private var page = 0
+    private var finished = false
+    private var loadTask: Task<Void, Never>?
+
+    deinit {
+        loadTask?.cancel()
     }
 
-    var page = 1
-    var finished = false
-    var requesting = false
     override func viewDidLoad() {
         super.viewDidLoad()
         let layout = UICollectionViewCompositionalLayout {
@@ -35,13 +35,45 @@ class FollowUpsViewController: UIViewController {
         collectionView.delegate = self
         view.addSubview(collectionView)
         collectionView.makeConstraintsToBindToSuperview()
-        Task {
-            requesting = true
-            do {
-                follows = try await WebRequest.requestFollowing(page: 1)
-            } catch {}
-            requesting = false
+        reloadData()
+    }
+
+    func reloadData() {
+        guard isViewLoaded else { return }
+        loadTask?.cancel()
+        loadPage(1)
+    }
+
+    private func loadPage(_ number: Int) {
+        loadTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let result = try? await WebRequest.requestFollowing(page: number)
+            guard let self, !Task.isCancelled else { return }
+            self.loadTask = nil
+            guard let result else {
+                if self.follows.isEmpty {
+                    let label = UILabel()
+                    label.text = "加载失败，请按播放键重试"
+                    label.textColor = BLTheme.textSecondary
+                    label.textAlignment = .center
+                    self.collectionView.backgroundView = label
+                }
+                return
+            }
+            self.collectionView.backgroundView = nil
+            if number == 1 { self.follows.removeAll() }
+            var seen = Set(self.follows.map(\.mid))
+            let additions = result.filter { seen.insert($0.mid).inserted }
+            self.finished = additions.isEmpty || result.count < 40
+            self.page = number
+            self.follows.append(contentsOf: additions)
+            self.collectionView.reloadData()
         }
+    }
+
+    private func loadMoreIfNeeded(at indexPath: IndexPath?) {
+        guard !follows.isEmpty, indexPath?.item == follows.count - 1, loadTask == nil, !finished else { return }
+        loadPage(page + 1)
     }
 
     private func makeGridLayoutSection() -> NSCollectionLayoutSection {
@@ -74,16 +106,18 @@ extension FollowUpsViewController: UICollectionViewDataSource {
 
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "cell", for: indexPath) as! UpCell
+        guard follows.indices.contains(indexPath.item) else { return cell }
         let data = follows[indexPath.item]
         cell.nameLabel.text = data.uname
         cell.despLabel.text = data.sign
-        cell.imageView.kf.setImage(with: data.face, options: [.processor(DownsamplingImageProcessor(size: CGSize(width: 80, height: 80))), .processor(RoundCornerImageProcessor(radius: .widthFraction(0.5))), .cacheSerializer(FormatIndicatedCacheSerializer.png)])
+        cell.setAvatar(data.face)
         return cell
     }
 }
 
 extension FollowUpsViewController: UICollectionViewDelegate {
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        guard follows.indices.contains(indexPath.item), presentedViewController == nil else { return }
         let data = follows[indexPath.item]
         let upSpaceVC = UpSpaceViewController()
         upSpaceVC.mid = data.mid
@@ -91,22 +125,12 @@ extension FollowUpsViewController: UICollectionViewDelegate {
     }
 
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-        guard follows.count > 0 else { return }
-        guard indexPath.row == follows.count - 1, !requesting, !finished else {
-            return
-        }
-        requesting = true
-        Task {
-            do {
-                page += 1
-                let next = try await WebRequest.requestFollowing(page: page)
-                finished = next.count < 40
-                follows.append(contentsOf: next)
-            } catch {
-                finished = true
-            }
-            requesting = false
-        }
+        loadMoreIfNeeded(at: indexPath)
+    }
+
+    func collectionView(_ collectionView: UICollectionView, didUpdateFocusIn context: UICollectionViewFocusUpdateContext,
+                        with coordinator: UIFocusAnimationCoordinator) {
+        loadMoreIfNeeded(at: context.nextFocusedIndexPath)
     }
 }
 
@@ -115,6 +139,20 @@ class UpCell: BLMotionCollectionViewCell {
     let imageView = UIImageView()
     let nameLabel = MarqueeLabel()
     let despLabel = UILabel()
+
+    func setAvatar(_ url: URL) {
+        imageView.kf.cancelDownloadTask()
+        let processor = DownsamplingImageProcessor(size: CGSize(width: 80, height: 80))
+            |> RoundCornerImageProcessor(radius: .widthFraction(0.5))
+        imageView.kf.setImage(with: url, options: [.processor(processor), .cacheSerializer(FormatIndicatedCacheSerializer.png)])
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        imageView.kf.cancelDownloadTask()
+        imageView.image = nil
+        stopScroll()
+    }
 
     override func setup() {
         super.setup()
@@ -193,7 +231,7 @@ extension WebRequest {
         }
 
         let list: Resp = try await request(url: "https://api.bilibili.com/x/relation/followings",
-                                           parameters: ["vmid": mid, "order_type": "attention", "pn": page])
+                                           parameters: ["vmid": mid, "order_type": "attention", "pn": page, "ps": 40])
         return list.list
     }
 

@@ -9,31 +9,58 @@ import UIKit
 
 class FavoriteViewController: CategoryViewController {
     static let titleElementKind = "titleElementKind"
+    private var folderTask: Task<Void, Never>?
+    private var ownedFolders: [FavListData]?
+    private var followedFolders: [FavListData]?
+    private let emptyLabel = UILabel()
 
     override func viewDidLoad() {
         categories = []
         super.viewDidLoad()
+        reloadData()
+    }
 
-        Task {
-            // 用户创建的收藏夹
-            let favList = try? await WebRequest.requestFavVideosList()
-            if let favList {
-                categories = favList.map {
-                    return CategoryDisplayModel(title: $0.title, contentVC: FavoriteVideoContentViewController(info: $0))
-                }
+    deinit {
+        folderTask?.cancel()
+    }
+
+    override func reloadData() {
+        guard isViewLoaded, folderTask == nil else { return }
+        guard categories.isEmpty || ownedFolders == nil || followedFolders == nil else {
+            super.reloadData()
+            return
+        }
+        folderTask = Task { [weak self] in
+            async let created = try? WebRequest.requestFavVideosList()
+            async let collected = try? WebRequest.requestFavFolderCollectedList()
+            let (owned, followed) = await (created, collected)
+            guard let self, !Task.isCancelled else { return }
+            self.folderTask = nil
+            if let owned { self.ownedFolders = owned }
+            if let followed { self.followedFolders = followed }
+            let folders = (self.ownedFolders ?? []) + (self.followedFolders ?? []).filter { $0.mid != 0 }
+            guard !folders.isEmpty else {
+                self.emptyLabel.text = owned == nil || followed == nil ? "收藏夹加载失败，请稍后重试" : "暂无收藏夹"
+                self.emptyLabel.textColor = BLTheme.textSecondary
+                self.emptyLabel.textAlignment = .center
+                self.emptyLabel.frame = self.view.bounds
+                self.emptyLabel.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                self.view.addSubview(self.emptyLabel)
+                return
             }
-
-            // 用户收藏的订阅
-            let favFolderCollectedList = try? await WebRequest.requestFavFolderCollectedList()
-            if let favFolderCollectedList {
-                favFolderCollectedList
-                    .filter { $0.mid != 0 }
-                    .forEach {
-                        categories.append(CategoryDisplayModel(title: $0.title, contentVC: FavoriteVideoContentViewController(info: $0)))
-                    }
+            self.emptyLabel.removeFromSuperview()
+            let selected = (self.currentViewController as? FavoriteVideoContentViewController)?.info
+            self.categories = folders.map {
+                CategoryDisplayModel(title: $0.title, contentVC: FavoriteVideoContentViewController(info: $0))
             }
-
-            initTypeCollectionView()
+            guard let sidebar = self.typeCollectionView else {
+                self.initTypeCollectionView()
+                return
+            }
+            let index = folders.firstIndex { $0.id == selected?.id && $0.createBySelf == selected?.createBySelf } ?? 0
+            sidebar.reloadData()
+            sidebar.selectItem(at: IndexPath(item: index, section: 0), animated: false, scrollPosition: .centeredVertically)
+            self.setViewController(vc: self.categories[index].contentVC)
         }
     }
 }
@@ -68,7 +95,7 @@ class FavoriteVideoContentViewController: StandardVideoCollectionViewController<
             VideoDetailViewController.create(seasonId: seasonId).present(from: self)
         } else {
             let vc = VideoDetailViewController.create(aid: record.id, cid: 0)
-            vc.present(from: UIViewController.topMostViewController())
+            vc.present(from: self)
         }
     }
 }

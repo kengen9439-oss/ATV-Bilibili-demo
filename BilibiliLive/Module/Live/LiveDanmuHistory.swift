@@ -20,13 +20,17 @@ struct LiveDanmuHistoryItem: Codable, Hashable {
     var superChatPrice: Int?
 
     var isSuperChat: Bool { superChatPrice != nil }
+    var fitsHistory: Bool {
+        time.isFinite && !text.isEmpty && text.utf8.count <= 4096 &&
+            name.utf8.count <= 512 && (face?.utf8.count ?? 0) <= 4096
+    }
     var faceURL: URL? {
         guard let face, !face.isEmpty, let url = URL(string: face) else { return nil }
         return url.addSchemeIfNeed()
     }
 
     /// 用于与 gethistory 接口返回的数据去重（接口时间只精确到秒）
-    var dedupKey: String { "\(uid)|\(Int(time))|\(text)" }
+    var dedupKey: String { "\(uid)|\(Int(exactly: time.rounded(.towardZero)) ?? 0)|\(text)" }
 }
 
 final class LiveDanmuHistoryStore {
@@ -72,7 +76,7 @@ final class LiveDanmuHistoryStore {
 
     func append(_ item: LiveDanmuHistoryItem) {
         dispatchPrecondition(condition: .onQueue(.main))
-        guard keys.insert(item.dedupKey).inserted else { return }
+        guard item.fitsHistory, keys.insert(item.dedupKey).inserted else { return }
         items.append(item)
         if trimIfNeeded() {
             onChange.send(.reloaded)
@@ -85,7 +89,7 @@ final class LiveDanmuHistoryStore {
     /// 合并服务端返回的近期弹幕（补全进入直播间之前 / 离开期间的弹幕）
     func merge(_ newItems: [LiveDanmuHistoryItem]) {
         dispatchPrecondition(condition: .onQueue(.main))
-        let fresh = newItems.filter { keys.insert($0.dedupKey).inserted }
+        let fresh = newItems.filter { $0.fitsHistory && keys.insert($0.dedupKey).inserted }
         guard !fresh.isEmpty else { return }
         items.append(contentsOf: fresh)
         items.sort { $0.time < $1.time }
@@ -108,7 +112,7 @@ final class LiveDanmuHistoryStore {
 
     private static var directory: URL {
         // tvOS 只允许写入 Caches 目录
-        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let dir = (FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory)
             .appendingPathComponent("LiveDanmuHistory", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
@@ -127,7 +131,7 @@ final class LiveDanmuHistoryStore {
             try? FileManager.default.removeItem(at: fileURL)
             return
         }
-        items = archive.items
+        items = archive.items.filter(\.fitsHistory)
         keys = Set(items.map(\.dedupKey))
         trimIfNeeded()
     }
@@ -176,10 +180,12 @@ final class LiveDanmuHistoryStore {
 
     /// 拉取服务端近期弹幕（接口仅返回最近约 10 条，未登录时可能为空），只保留本场开播之后的
     func loadRemoteHistory() async {
-        guard let list = try? await WebRequest.requestLiveDanmuHistory(roomID: roomID), !list.isEmpty else { return }
-        let start = Self.parseBeijingTime(sessionKey)
-        let filtered = list.filter { start == nil || $0.time >= start! }
+        guard let list = try? await WebRequest.requestLiveDanmuHistory(roomID: roomID),
+              !Task.isCancelled, !list.isEmpty else { return }
+        let start = Self.parseBeijingTime(sessionKey) ?? -TimeInterval.infinity
+        let filtered = list.filter { $0.time >= start }
         await MainActor.run {
+            guard !Task.isCancelled else { return }
             merge(filtered)
         }
     }

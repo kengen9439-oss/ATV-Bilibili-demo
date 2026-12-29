@@ -63,6 +63,12 @@ class LineCandidatesPlugin: NSObject, CommonPlayerPlugin {
         fpsProbeTask = nil
     }
 
+    func playerWillCleanUp(playerVC: AVPlayerViewController) {
+        fpsProbeTask?.cancel()
+        fpsProbeTask = nil
+        self.playerVC = nil
+    }
+
     func addMenuItems(current _: inout [UIMenuElement]) -> [UIMenuElement] {
         guard !candidates.isEmpty else {
             return []
@@ -120,6 +126,7 @@ class LineCandidatesPlugin: NSObject, CommonPlayerPlugin {
             guard !Task.isCancelled,
                   let self,
                   let player,
+                  self.playerVC?.player === player,
                   player.timeControlStatus == .playing
             else {
                 return

@@ -6,6 +6,8 @@
 //
 
 import AVKit
+import Combine
+import SnapKit
 
 class SpeedChangerPlugin: NSObject, CommonPlayerPlugin {
     private var notifyContainer: UIVisualEffectView?
@@ -22,11 +24,34 @@ class SpeedChangerPlugin: NSObject, CommonPlayerPlugin {
     }
 
     private func fadeOutNotifyView() {
+        guard let glass = notifyContainer else { return }
         UIView.animate(withDuration: 1.0, animations: {
-            self.notifyContainer?.alpha = 0.0
-        }) { _ in
-            self.notifyContainer?.removeFromSuperview()
+            glass.alpha = 0
+        }) { [weak self] _ in
+            glass.removeFromSuperview()
+            guard let self, self.notifyContainer === glass else { return }
+            self.notifyContainer = nil
+            self.notifyView = nil
         }
+    }
+
+    private func clearNotification() {
+        notifyContainer?.layer.removeAllAnimations()
+        notifyContainer?.removeFromSuperview()
+        notifyContainer = nil
+        notifyView = nil
+    }
+
+    func playerDidCleanUp(player: AVPlayer) {
+        clearNotification()
+        self.player = nil
+    }
+
+    func playerWillCleanUp(playerVC: AVPlayerViewController) {
+        clearNotification()
+        self.playerVC = nil
+        containerView = nil
+        hasShownSpeedNotification = false
     }
 
     func playerDidLoad(playerVC: AVPlayerViewController) {
@@ -48,7 +73,7 @@ class SpeedChangerPlugin: NSObject, CommonPlayerPlugin {
         hasShownSpeedNotification = true
 
         // 只有在速度不为默认值1时才显示提示
-        guard currentPlaySpeed != .default else { return }
+        guard currentPlaySpeed != .default, let containerView else { return }
 
         if notifyContainer == nil {
             let glass = BLTheme.makeGlassView(cornerRadius: 18,
@@ -66,7 +91,7 @@ class SpeedChangerPlugin: NSObject, CommonPlayerPlugin {
             label.snp.makeConstraints { make in
                 make.edges.equalToSuperview().inset(UIEdgeInsets(top: 16, left: 32, bottom: 16, right: 32))
             }
-            containerView?.addSubview(glass)
+            containerView.addSubview(glass)
             glass.snp.makeConstraints { make in
                 make.center.equalToSuperview()
             }
@@ -77,7 +102,8 @@ class SpeedChangerPlugin: NSObject, CommonPlayerPlugin {
         notifyContainer?.isHidden = false
         notifyView?.text = "播放速度设置为 \(currentPlaySpeed.name)"
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self, weak glass = notifyContainer] in
+            guard let self, let glass, self.notifyContainer === glass else { return }
             self.fadeOutNotifyView()
         }
     }

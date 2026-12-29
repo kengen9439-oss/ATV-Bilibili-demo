@@ -10,6 +10,7 @@ import UIKit
 class VideoDanmuFilter {
     static let shared = VideoDanmuFilter()
 
+    private let lock = NSLock()
     private var stringFilters = [String]()
     private var regexFilters = [Regex<AnyRegexOutput>]()
     private init() {
@@ -17,13 +18,14 @@ class VideoDanmuFilter {
     }
 
     func accept(_ danmu: String) -> Bool {
-        for filter in stringFilters {
+        let (strings, expressions) = lock.withLock { (stringFilters, regexFilters) }
+        for filter in strings {
             if danmu.contains(filter) {
                 return false
             }
         }
 
-        for filter in regexFilters {
+        for filter in expressions {
             if danmu.contains(filter) {
                 return false
             }
@@ -52,19 +54,23 @@ class VideoDanmuFilter {
     }
 
     private func refreshCache(rules: [VideoDanmuFilterData.Rule]) {
-        stringFilters.removeAll()
-        regexFilters.removeAll()
-        for filter in rules {
+        var strings = [String]()
+        var expressions = [Regex<AnyRegexOutput>]()
+        for filter in rules where !filter.filter.isEmpty {
             switch filter.type {
             case 0:
-                stringFilters.append(filter.filter)
+                strings.append(filter.filter)
             case 1:
                 if let regex = try? Regex(filter.filter) {
-                    regexFilters.append(regex)
+                    expressions.append(regex)
                 }
             default:
                 break
             }
+        }
+        lock.withLock {
+            stringFilters = strings
+            regexFilters = expressions
         }
     }
 }

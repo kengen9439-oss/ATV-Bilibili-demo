@@ -109,6 +109,11 @@ class BVideoQualityPlugin: NSObject, CommonPlayerPlugin {
         removeAccessLogObserver()
     }
 
+    func playerWillCleanUp(playerVC: AVPlayerViewController) {
+        removeAccessLogObserver()
+        self.playerVC = nil
+    }
+
     private func extractAvailableQualities() {
         let supportFormats = playData.videoPlayURLInfo.support_formats
         let videoStreams = playData.videoPlayURLInfo.dash.video
@@ -161,8 +166,9 @@ class BVideoQualityPlugin: NSObject, CommonPlayerPlugin {
             forName: .AVPlayerItemNewAccessLogEntry,
             object: item,
             queue: .main
-        ) { [weak self, weak player] _ in
-            guard let self, let player, !self.isQualityLocked else { return }
+        ) { [weak self, weak player, weak item] _ in
+            guard let self, let player, let item, self.playerVC?.player === player,
+                  player.currentItem === item, !self.isQualityLocked else { return }
             if self.syncActiveStreamFromAccessLog(player: player) {
                 (self.playerVC?.parent as? CommonPlayerViewController)?.updateMenus()
                 self.onActiveQualityBadgeChanged?(self.currentQualityBadge)

@@ -11,12 +11,14 @@ import UIKit
 
 class HistoryViewController: UIViewController {
     let collectionVC = FeedCollectionViewController()
+    private var requestID = UUID()
     override func viewDidLoad() {
         super.viewDidLoad()
         collectionVC.show(in: self)
         collectionVC.didSelect = {
             [weak self] in
-            self?.goDetail(with: $0 as! HistoryData)
+            guard let self, self.presentedViewController == nil, let record = $0 as? HistoryData else { return }
+            self.goDetail(with: record)
         }
     }
 
@@ -33,8 +35,22 @@ class HistoryViewController: UIViewController {
 
 extension HistoryViewController: BLTabBarContentVCProtocol {
     func reloadData() {
-        WebRequest.requestHistory { [weak self] datas in
-            self?.collectionVC.displayDatas = datas
+        let current = UUID()
+        requestID = current
+        WebRequest.requestHistory { [weak self] result in
+            guard let self, self.requestID == current else { return }
+            if case let .success(datas) = result {
+                self.collectionVC.displayDatas = datas
+            }
+            guard self.collectionVC.displayDatas.isEmpty else {
+                self.collectionVC.collectionView?.backgroundView = nil
+                return
+            }
+            let label = UILabel()
+            label.textAlignment = .center
+            label.textColor = BLTheme.textSecondary
+            label.text = (try? result.get()) == nil ? "历史记录加载失败，请稍后重试" : "暂无历史记录"
+            self.collectionVC.collectionView?.backgroundView = label
         }
     }
 }

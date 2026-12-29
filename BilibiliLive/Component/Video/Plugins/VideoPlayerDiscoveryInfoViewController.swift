@@ -127,14 +127,16 @@ extension VideoPlayerDiscoveryInfoViewController: UICollectionViewDataSource, UI
     }
 
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
-        let entry = entries[indexPath.item]
         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: String(describing: RelatedVideoCell.self),
                                                       for: indexPath) as! RelatedVideoCell
-        cell.update(data: entry.displayData)
+        if entries.indices.contains(indexPath.item) {
+            cell.update(data: entries[indexPath.item].displayData)
+        }
         return cell
     }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        guard entries.indices.contains(indexPath.item) else { return }
         onSelect?(entries[indexPath.item].playInfo)
     }
 }

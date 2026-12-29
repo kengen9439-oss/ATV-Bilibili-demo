@@ -173,7 +173,7 @@ enum MediaRangeParsing {
         if totalPart == "*" {
             total = nil
         } else {
-            guard let t = parseNonNegativeInt64(totalPart) else { return nil }
+            guard let t = parseNonNegativeInt64(totalPart), t > end else { return nil }
             total = t
         }
         return (range, total)

@@ -86,9 +86,7 @@ class VideoDetailViewController: UIViewController {
     @IBOutlet var scrollView: UIScrollView!
     private var didSentCoins = 0 {
         didSet {
-            if didSentCoins > 0 {
-                coinButton.isOn = true
-            }
+            coinButton.isOn = didSentCoins > 0
         }
     }
 
@@ -104,8 +102,17 @@ class VideoDetailViewController: UIViewController {
     private let detailPlayContextCache = PlayContextCache()
     private lazy var detailWarmupManager = PlayerMediaWarmupManager(playContextCache: detailPlayContextCache)
     private var prewarmTask: Task<Void, Never>?
+    private var detailTask: Task<Void, Never>?
+    private var detailID = UUID()
+    private var pendingError: Error?
+    private var detailVisible = false
+    private var likeInFlight = false
+    private var loadingFavorites = false
+    private var changedLike = false
+    private var changedFavorite = false
 
     deinit {
+        detailTask?.cancel()
         prewarmTask?.cancel()
     }
 
@@ -182,7 +189,7 @@ class VideoDetailViewController: UIViewController {
             self?.view.setNeedsLayout()
         }.store(in: &subscriptions)
 
-        Task { await fetchData(loadPlayerInfo: !startsPlaybackImmediately) }
+        startFetch(loadPlayerInfo: !startsPlaybackImmediately)
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -190,14 +197,32 @@ class VideoDetailViewController: UIViewController {
         syncLocalWatchProgress()
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        detailVisible = true
+        presentPendingError()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        detailVisible = false
+    }
+
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        if isBeingDismissed || isMovingFromParent {
+        if isBeingDismissed || isMovingFromParent || navigationController?.isBeingDismissed == true {
+            detailID = UUID()
+            detailTask?.cancel()
+            detailTask = nil
             cancelPrewarm()
+            backgroundImageView.kf.cancelDownloadTask()
+            coverImageView.kf.cancelDownloadTask()
+            avatarImageView.kf.cancelDownloadTask()
         }
     }
 
     private func cancelPrewarm() {
+        guard prewarmTask != nil else { return }
         prewarmTask?.cancel()
         prewarmTask = nil
         let manager = detailWarmupManager
@@ -223,7 +248,7 @@ class VideoDetailViewController: UIViewController {
     }
 
     private func setupPageRangeCollectionView() {
-        let titleLabel = pageView.subviews.compactMap { $0 as? UILabel }.first { $0.text == "视频选集" }!
+        guard let titleLabel = pageView.subviews.compactMap({ $0 as? UILabel }).first(where: { $0.text == "视频选集" }) else { return }
 
         pageView.addSubview(pageRangeCollectionView)
 
@@ -276,6 +301,7 @@ class VideoDetailViewController: UIViewController {
 
     private func setupLoading() {
         effectContainerView.isHidden = true
+        guard loadingView.superview == nil else { return }
         view.addSubview(loadingView)
         loadingView.color = .white
         loadingView.style = .large
@@ -284,12 +310,13 @@ class VideoDetailViewController: UIViewController {
     }
 
     func present(from vc: UIViewController, direatlyEnterVideo: Bool = Settings.direatlyEnterVideo) {
+        guard vc.presentedViewController == nil, !vc.isBeingDismissed else { return }
         startsPlaybackImmediately = direatlyEnterVideo
         if !direatlyEnterVideo {
             vc.present(self, animated: true)
         } else {
             vc.present(self, animated: false) { [weak self] in
-                guard let self else { return }
+                guard let self, self.presentedViewController == nil, !self.isBeingDismissed else { return }
                 let player = VideoPlayerViewController(playInfo: PlayInfo(aid: self.aid, cid: self.cid, epid: self.epid, seasonId: self.seasonId > 0 ? self.seasonId : nil, lastPlayCid: self.lastPlayCid, playTimeInSecond: self.playTimeInSecond))
                 self.present(player, animated: true)
             }
@@ -297,7 +324,16 @@ class VideoDetailViewController: UIViewController {
     }
 
     private func exit(with error: Error) {
-        Logger.warn(error)
+        loadingView.stopAnimating()
+        loadingView.removeFromSuperview()
+        pendingError = error
+        presentPendingError()
+    }
+
+    private func presentPendingError() {
+        guard let error = pendingError, detailVisible, viewIfLoaded?.window != nil,
+              !isBeingDismissed, presentedViewController == nil else { return }
+        pendingError = nil
         let alertVC = UIAlertController(title: "获取失败", message: error.localizedDescription, preferredStyle: .alert)
         alertVC.addAction(UIAlertAction(title: "Ok", style: .cancel, handler: { [weak self] action in
             self?.dismiss(animated: true)
@@ -305,9 +341,26 @@ class VideoDetailViewController: UIViewController {
         present(alertVC, animated: true, completion: nil)
     }
 
-    private func fetchData(loadPlayerInfo: Bool = true) async {
+    private func startFetch(loadPlayerInfo: Bool = true) {
+        detailTask?.cancel()
+        detailID = UUID()
+        pendingError = nil
         cancelPrewarm()
         initialPlayerInfo = nil
+        lastPlayCid = nil
+        lastPlayTitle = nil
+        playTimeInSecond = nil
+        didSentCoins = 0
+        changedLike = false
+        changedFavorite = false
+        likeInFlight = false
+        loadingFavorites = false
+        likeButton.isOn = false
+        favButton.isOn = false
+        dislikeButton.isOn = false
+        favButton.isHidden = false
+        replys = nil
+        replysCollectionView.reloadData()
         scrollView.setContentOffset(.zero, animated: false)
         setNeedsFocusUpdate()
         updateFocusIfNeeded()
@@ -316,24 +369,50 @@ class VideoDetailViewController: UIViewController {
         pageView.isHidden = true
         setPageRangeCollectionViewHidden(true)
         ugcView.isHidden = true
+        detailTask = Task { [weak self] in
+            guard !Task.isCancelled, let self else { return }
+            await self.fetchData(loadPlayerInfo: loadPlayerInfo)
+        }
+    }
+
+    private func showRelatedVideo(aid: Int, cid: Int) {
+        self.aid = aid
+        self.cid = cid
+        epid = 0
+        seasonId = 0
+        subType = nil
+        isBangumi = false
+        startsPlaybackImmediately = false
+        startFetch()
+    }
+
+    private func fetchData(loadPlayerInfo: Bool) async {
+        let requestID = detailID
+        defer {
+            if requestID == detailID { detailTask = nil }
+        }
         do {
             if seasonId > 0 {
                 isBangumi = true
                 let info = try await WebRequest.requestBangumiInfo(seasonID: seasonId)
+                try Task.checkCancellation()
                 subType = info.type
                 if let epi = info.episodes.first(where: { $0.id == info.user_status?.progress?.last_ep_id }) ?? info.episodes.first ?? info.section?.first?.episodes.first {
                     aid = epi.aid
                     cid = epi.cid
                     epid = epi.id
                     updatePlayProgressIfNeeded(progress: info.user_status?.progress, episode: epi)
+                } else {
+                    throw ValidationError.argumentInvalid(message: "未找到可播放的剧集")
                 }
                 pages = info.episodes.map({ VideoPage(cid: $0.cid, page: $0.aid, epid: $0.id, from: "", part: $0.title + " " + $0.long_title) })
             } else if epid > 0 {
                 isBangumi = true
                 let info = try await WebRequest.requestBangumiInfo(epid: epid)
+                try Task.checkCancellation()
                 seasonId = info.season_id
                 subType = info.type
-                if let epi = info.findEpisodeById(epid) ?? info.episodes.first {
+                if let epi = info.findEpisodeById(epid) {
                     aid = epi.aid
                     cid = epi.cid
                     updatePlayProgressIfNeeded(progress: info.user_status?.progress, episode: epi)
@@ -354,33 +433,40 @@ class VideoDetailViewController: UIViewController {
             } else {
                 data = try await WebRequest.requestDetailVideo(aid: aid)
             }
-            self.data = data
+            try Task.checkCancellation()
 
             if let redirect = data.View.redirect_url?.lastPathComponent, redirect.starts(with: "ep"), let id = Int(redirect.dropFirst(2)), !isBangumi {
                 isBangumi = true
                 epid = id
                 let info = try await WebRequest.requestBangumiInfo(epid: epid)
+                try Task.checkCancellation()
                 seasonId = info.season_id
                 subType = info.type
                 pages = info.episodes.map({ VideoPage(cid: $0.cid, page: $0.aid, epid: $0.id, from: "", part: $0.title + " " + $0.long_title) })
-                if let epi = info.episodes.first(where: { $0.id == epid }) {
+                if let epi = info.findEpisodeById(epid) {
+                    aid = epi.aid
+                    cid = epi.cid
                     updatePlayProgressIfNeeded(progress: info.user_status?.progress, episode: epi)
                 }
             }
             if !isBangumi, loadPlayerInfo {
                 let requestedAid = aid
                 let requestedCid = cid == 0 ? data.View.cid : cid
-                let playInfo: PlayerInfo
-                if let prefetchedPlayerInfo, requestedCid == cid {
-                    playInfo = prefetchedPlayerInfo
-                } else {
-                    playInfo = try await WebRequest.requestPlayerInfo(aid: requestedAid, cid: requestedCid)
-                }
-                initialPlayerInfo = InitialPlayerInfo(aid: requestedAid, cid: requestedCid, info: playInfo)
+                // Resume metadata is optional. Do not block a playable detail
+                // page on a second identical request after the prefetch failed.
                 if cid == 0 {
-                    cid = playInfo.last_play_cid > 0 ? playInfo.last_play_cid : data.View.cid
+                    prefetchedPlayerInfo = try? await WebRequest.requestPlayerInfo(aid: requestedAid, cid: requestedCid)
+                    try Task.checkCancellation()
+                    cid = data.View.cid
+                    if let last = prefetchedPlayerInfo?.last_play_cid, last > 0,
+                       data.View.pages?.contains(where: { $0.cid == last }) != false {
+                        cid = last
+                    }
                 }
-                if playInfo.last_play_cid == cid, playInfo.playTimeInSecond > 0 {
+                if let playInfo = prefetchedPlayerInfo {
+                    initialPlayerInfo = InitialPlayerInfo(aid: requestedAid, cid: requestedCid, info: playInfo)
+                }
+                if let playInfo = prefetchedPlayerInfo, playInfo.last_play_cid == cid, playInfo.playTimeInSecond > 0 {
                     playTimeInSecond = playInfo.playTimeInSecond
                     lastPlayCid = playInfo.last_play_cid
                     lastPlayTitle = data.View.pages?.first(where: { $0.cid == cid })?.part
@@ -390,27 +476,35 @@ class VideoDetailViewController: UIViewController {
             }
             update(with: data)
         } catch let err {
+            guard !Task.isCancelled else { return }
             if case let .statusFail(code, _) = err as? RequestError, code == -404 {
                 // 解锁港澳台番剧处理
-                if let ok = await fetchAreaLimitBangumiData(), !ok {
+                let ok = await fetchAreaLimitBangumiData()
+                guard !Task.isCancelled else { return }
+                if !ok {
                     self.exit(with: err)
+                    return
                 }
             } else {
                 self.exit(with: err)
+                return
             }
         }
 
         WebRequest.requestReplys(aid: aid) { [weak self] replys in
-            self?.replys = replys
-            self?.replysCollectionView.reloadData()
+            guard let self, self.detailID == requestID else { return }
+            self.replys = replys
+            self.replysCollectionView.reloadData()
         }
 
         WebRequest.requestLikeStatus(aid: aid) { [weak self] isLiked in
-            self?.likeButton.isOn = isLiked
+            guard let self, self.detailID == requestID, !self.changedLike else { return }
+            self.likeButton.isOn = isLiked
         }
 
         WebRequest.requestCoinStatus(aid: aid) { [weak self] coins in
-            self?.didSentCoins = coins
+            guard let self, self.detailID == requestID, self.didSentCoins == 0 else { return }
+            self.didSentCoins = coins
         }
 
         if isBangumi {
@@ -420,11 +514,12 @@ class VideoDetailViewController: UIViewController {
         }
 
         WebRequest.requestFavoriteStatus(aid: aid) { [weak self] isFavorited in
-            self?.favButton.isOn = isFavorited
+            guard let self, self.detailID == requestID, !self.changedFavorite else { return }
+            self.favButton.isOn = isFavorited
         }
     }
 
-    private func fetchAreaLimitBangumiData() async -> Bool? {
+    private func fetchAreaLimitBangumiData() async -> Bool {
         guard Settings.areaLimitUnlock else { return false }
 
         do {
@@ -435,32 +530,36 @@ class VideoDetailViewController: UIViewController {
             } else if epid > 0 {
                 info = try await ApiRequest.requestBangumiInfo(epid: epid)
             }
-            guard let info = info else { return false }
+            guard let info, !Task.isCancelled else { return false }
 
             let season = try await WebRequest.requestBangumiSeasonView(seasonID: info.season_id)
+            try Task.checkCancellation()
             isBangumi = true
             if let epi = season.episodes.first(where: { $0.ep_id == epid }) ?? season.episodes.first {
                 aid = epi.aid
                 cid = epi.cid
+                epid = epi.ep_id
+                seasonId = info.season_id
                 pages = season.episodes.filter { $0.section_type == 0 }.map({ VideoPage(cid: $0.cid, page: $0.aid, epid: $0.ep_id, from: "", part: $0.index + " " + ($0.index_title ?? "")) })
 
                 let userEpisodeInfo = try await WebRequest.requestUserEpisodeInfo(epid: epi.ep_id)
+                try Task.checkCancellation()
 
                 let data = VideoDetail(View: VideoDetail.Info(aid: aid, cid: cid, title: info.title, videos: nil, pic: epi.cover, desc: info.evaluate, owner: VideoOwner(mid: season.up_info.mid, name: season.up_info.uname, face: season.up_info.avatar), pages: nil, dynamic: nil, bvid: epi.bvid, duration: epi.durationSeconds, pubdate: epi.pubdate, ugc_season: nil, redirect_url: nil, stat: VideoDetail.Info.Stat(favorite: info.stat.favorites, coin: info.stat.coins, like: info.stat.likes, share: info.stat.share, danmaku: info.stat.danmakus, view: info.stat.views)), Related: [], Card: VideoDetail.Owner(following: userEpisodeInfo.related_up.first?.is_follow == 1, follower: season.up_info.follower))
 
-                self.data = data
                 update(with: data)
                 return true
             }
 
-        } catch let err {
-            print(err)
+        } catch {
+            return false
         }
 
         return false
     }
 
     private func update(with data: VideoDetail) {
+        self.data = data
         playCountLabel.text = data.View.stat.view.numberString()
         danmakuLabel.text = data.View.stat.danmaku.numberString()
         followersLabel.text = (data.Card.follower ?? 0).numberString() + "粉丝"
@@ -496,8 +595,8 @@ class VideoDetailViewController: UIViewController {
         }
         updatePageRanges()
         pageRangeCollectionView.reloadData()
+        pageCollectionView.reloadData()
         if pages.count > 1 {
-            pageCollectionView.reloadData()
             pageView.isHidden = false
             let index = pages.firstIndex { $0.cid == cid } ?? 0
             pageCollectionView.scrollToItem(at: IndexPath(row: index, section: 0), at: .left, animated: false)
@@ -512,6 +611,7 @@ class VideoDetailViewController: UIViewController {
             self.backgroundImageView.alpha = 1
         }
 
+        allUgcEpisodes.removeAll()
         if let season = data.View.ugc_season {
             if season.sections.count > 1 {
                 if let section = season.sections.first(where: { section in section.episodes.contains(where: { episode in episode.aid == data.View.aid }) }) {
@@ -546,12 +646,14 @@ class VideoDetailViewController: UIViewController {
     }
 
     @IBAction func actionShowUpSpace(_ sender: Any) {
+        guard canPresentAction else { return }
         let upSpaceVC = UpSpaceViewController()
         upSpaceVC.mid = data?.View.owner.mid
         present(upSpaceVC, animated: true)
     }
 
     @IBAction func actionFollow(_ sender: Any) {
+        guard canPresentAction else { return }
         followButton.isOn.toggle()
         if let mid = data?.View.owner.mid {
             WebRequest.follow(mid: mid, follow: followButton.isOn)
@@ -583,6 +685,7 @@ class VideoDetailViewController: UIViewController {
     }
 
     @IBAction func actionPlay(_ sender: Any) {
+        guard canPresentAction else { return }
         let resumeSec = LocalWatchProgressStore.shared.resolvedResumeSeconds(cid: cid,
                                                                              serverCid: lastPlayCid ?? 0,
                                                                              serverSeconds: playTimeInSecond ?? 0,
@@ -595,7 +698,7 @@ class VideoDetailViewController: UIViewController {
                                                mediaWarmupManager: detailWarmupManager)
         player.data = data
         if pages.count > 0, let index = pages.firstIndex(where: { $0.cid == cid }) {
-            let seq = pages.map({ PlayInfo(aid: aid, cid: $0.cid, epid: $0.epid, seasonId: seasonId, subType: subType, title: $0.part) })
+            let seq = pages.map({ PlayInfo(aid: isBangumi ? $0.page : aid, cid: $0.cid, epid: $0.epid, seasonId: seasonId, subType: subType, title: $0.part) })
             if seq.count > 0 {
                 player.sequenceProvider = VideoSequenceProvider(seq: seq, currentIndex: index)
             }
@@ -609,23 +712,31 @@ class VideoDetailViewController: UIViewController {
         present(player, animated: true, completion: nil)
     }
 
+    private var canPresentAction: Bool {
+        detailVisible && !isBeingDismissed && presentedViewController == nil && detailTask == nil
+    }
+
     @IBAction func actionLike(_ sender: Any) {
-        Task {
-            if likeButton.isOn {
-                likeButton.title? -= 1
-            } else {
-                likeButton.title? += 1
-            }
-            likeButton.isOn.toggle()
-            let success = await WebRequest.requestLike(aid: aid, like: likeButton.isOn)
+        guard canPresentAction, !likeInFlight else { return }
+        likeInFlight = true
+        changedLike = true
+        let oldTitle = likeButton.title
+        let next = !likeButton.isOn
+        likeButton.title? += (next ? 1 : -1)
+        likeButton.isOn = next
+        Task { [weak self, aid, detailID] in
+            let success = await WebRequest.requestLike(aid: aid, like: next)
+            guard let self, self.detailID == detailID else { return }
+            self.likeInFlight = false
             if !success {
-                likeButton.isOn.toggle()
+                self.likeButton.isOn = !next
+                self.likeButton.title = oldTitle
             }
         }
     }
 
     @IBAction func actionCoin(_ sender: Any) {
-        guard didSentCoins < 2 else { return }
+        guard canPresentAction, !likeInFlight, didSentCoins < 2 else { return }
         let alert = UIAlertController(title: "投币个数", message: nil, preferredStyle: .actionSheet)
         WebRequest.requestTodayCoins { todayCoins in
             alert.message = "今日已投(\(todayCoins / 10)/5)个币"
@@ -634,6 +745,7 @@ class VideoDetailViewController: UIViewController {
         alert.addAction(UIAlertAction(title: "1", style: .default) { [weak self] _ in
             guard let self else { return }
             self.coinButton.title? += 1
+            self.changedLike = true
             if !self.likeButton.isOn {
                 self.likeButton.title? += 1
                 self.likeButton.isOn = true
@@ -645,6 +757,7 @@ class VideoDetailViewController: UIViewController {
             alert.addAction(UIAlertAction(title: "2", style: .default) { [weak self] _ in
                 guard let self else { return }
                 self.coinButton.title? += 2
+                self.changedLike = true
                 if !self.likeButton.isOn {
                     self.likeButton.title? += 1
                     self.likeButton.isOn = true
@@ -659,31 +772,37 @@ class VideoDetailViewController: UIViewController {
     }
 
     @IBAction func actionFavorite(_ sender: Any) {
-        Task {
-            guard let favList = try? await WebRequest.requestFavVideosList() else {
-                return
-            }
-            if favButton.isOn {
-                favButton.title? -= 1
-                favButton.isOn = false
+        guard canPresentAction, !loadingFavorites else { return }
+        loadingFavorites = true
+        Task { [weak self, aid, detailID] in
+            let list = try? await WebRequest.requestFavVideosList()
+            guard let self, self.detailID == detailID else { return }
+            self.loadingFavorites = false
+            guard let favList = list, self.canPresentAction else { return }
+            if self.favButton.isOn {
+                self.changedFavorite = true
+                self.favButton.title? -= 1
+                self.favButton.isOn = false
                 WebRequest.removeFavorite(aid: aid, mid: favList.map { $0.id })
                 return
             }
             let alert = UIAlertController(title: "收藏", message: nil, preferredStyle: .actionSheet)
-            let aid = aid
             for fav in favList {
                 alert.addAction(UIAlertAction(title: fav.title, style: .default) { [weak self] _ in
-                    self?.favButton.title? += 1
-                    self?.favButton.isOn = true
+                    guard let self, self.detailID == detailID else { return }
+                    self.changedFavorite = true
+                    self.favButton.title? += 1
+                    self.favButton.isOn = true
                     WebRequest.requestFavorite(aid: aid, mid: fav.id)
                 })
             }
             alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-            present(alert, animated: true)
+            self.present(alert, animated: true)
         }
     }
 
     @IBAction func actionDislike(_ sender: Any) {
+        guard canPresentAction else { return }
         dislikeButton.isOn.toggle()
         ApiRequest.requestDislike(aid: aid, dislike: dislikeButton.isOn)
     }
@@ -691,11 +810,16 @@ class VideoDetailViewController: UIViewController {
 
 extension VideoDetailViewController: UICollectionViewDelegate {
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        guard canPresentAction else { return }
         switch collectionView {
         case pageRangeCollectionView:
+            guard pageRanges.indices.contains(indexPath.item) else { return }
             let range = pageRanges[indexPath.item]
+            guard pages.indices.contains(range.startIndex),
+                  pageCollectionView.numberOfItems(inSection: 0) > range.startIndex else { return }
             pageCollectionView.scrollToItem(at: IndexPath(item: range.startIndex, section: 0), at: .left, animated: true)
         case pageCollectionView:
+            guard pages.indices.contains(indexPath.item) else { return }
             let page = pages[indexPath.item]
             let resumeSec = LocalWatchProgressStore.shared.resolvedResumeSeconds(cid: page.cid,
                                                                                  serverCid: lastPlayCid ?? 0,
@@ -716,25 +840,23 @@ extension VideoDetailViewController: UICollectionViewDelegate {
             }
             present(player, animated: true, completion: nil)
         case replysCollectionView:
-            guard let reply = replys?.replies?[indexPath.item] else { return }
-            let detail = ReplyDetailViewController(reply: reply)
+            guard let replies = replys?.replies, replies.indices.contains(indexPath.item) else { return }
+            let detail = ReplyDetailViewController(reply: replies[indexPath.item])
             present(detail, animated: true)
         case ugcCollectionView:
+            guard allUgcEpisodes.indices.contains(indexPath.item) else { return }
             let video = allUgcEpisodes[indexPath.item]
             if Settings.showRelatedVideoInCurrentVC {
-                aid = video.aid
-                cid = video.cid
-                Task { await fetchData() }
+                showRelatedVideo(aid: video.aid, cid: video.cid)
             } else {
                 let detailVC = VideoDetailViewController.create(aid: video.aid, cid: video.cid)
                 detailVC.present(from: self)
             }
         case recommandCollectionView:
-            if let video = data?.Related[indexPath.item] {
+            if let related = data?.Related, related.indices.contains(indexPath.item) {
+                let video = related[indexPath.item]
                 if Settings.showRelatedVideoInCurrentVC {
-                    aid = video.aid
-                    cid = video.cid
-                    Task { await fetchData() }
+                    showRelatedVideo(aid: video.aid, cid: video.cid)
                 } else {
                     let detailVC = VideoDetailViewController.create(aid: video.aid, cid: video.cid)
                     detailVC.present(from: self)
@@ -768,28 +890,28 @@ extension VideoDetailViewController: UICollectionViewDataSource {
         switch collectionView {
         case pageRangeCollectionView:
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "BLTextOnlyCollectionViewCell", for: indexPath) as! BLTextOnlyCollectionViewCell
-            cell.titleLabel.text = pageRanges[indexPath.item].title
+            cell.titleLabel.text = pageRanges.indices.contains(indexPath.item) ? pageRanges[indexPath.item].title : nil
             return cell
         case pageCollectionView:
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "BLTextOnlyCollectionViewCell", for: indexPath) as! BLTextOnlyCollectionViewCell
-            let page = pages[indexPath.item]
-            cell.titleLabel.text = page.part
+            cell.titleLabel.text = pages.indices.contains(indexPath.item) ? pages[indexPath.item].part : nil
             return cell
         case replysCollectionView:
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: String(describing: ReplyCell.self), for: indexPath) as! ReplyCell
-            if let reply = replys?.replies?[indexPath.item] {
-                cell.config(replay: reply)
+            if let replies = replys?.replies, replies.indices.contains(indexPath.item) {
+                cell.config(replay: replies[indexPath.item])
             }
             return cell
         case ugcCollectionView:
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: String(describing: RelatedVideoCell.self), for: indexPath) as! RelatedVideoCell
-            let record = allUgcEpisodes[indexPath.row]
-            cell.update(data: record)
+            if allUgcEpisodes.indices.contains(indexPath.item) {
+                cell.update(data: allUgcEpisodes[indexPath.item])
+            }
             return cell
         case recommandCollectionView:
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: String(describing: RelatedVideoCell.self), for: indexPath) as! RelatedVideoCell
-            if let related = data?.Related[indexPath.row] {
-                cell.update(data: related)
+            if let related = data?.Related, related.indices.contains(indexPath.item) {
+                cell.update(data: related[indexPath.item])
             }
             return cell
         default:
@@ -924,6 +1046,9 @@ class RelatedVideoCell: BLMotionCollectionViewCell {
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        imageView.kf.cancelDownloadTask()
+        imageView.image = nil
+        titleLabel.text = nil
         stopScroll()
     }
 }

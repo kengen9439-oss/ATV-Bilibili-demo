@@ -7,6 +7,7 @@
 
 import Kingfisher
 import MarqueeLabel
+import SnapKit
 import TVUIKit
 import UIKit
 
@@ -111,18 +112,13 @@ class FeedCollectionViewCell: BLMotionCollectionViewCell {
             overlayView.isHidden = true
         }
         upLabel.text = [data.ownerName, data.date].compactMap({ $0 }).joined(separator: " · ")
-        if var pic = data.pic {
-            if pic.scheme == nil {
-                pic = URL(string: "http:\(pic.absoluteString)")!
-            }
-            imageView.kf.setImage(with: pic, options: [.processor(DownsamplingImageProcessor(size: CGSize(width: 640, height: 360)))])
-        }
-        if let avatar = data.avatar(size: 240) {
-            avatarView.isHidden = false
-            avatarView.kf.setImage(with: avatar, options: [.processor(DownsamplingImageProcessor(size: CGSize(width: 80, height: 80))), .processor(RoundCornerImageProcessor(radius: .widthFraction(0.5))), .cacheSerializer(FormatIndicatedCacheSerializer.png)])
-        } else {
-            avatarView.isHidden = true
-        }
+        let pic = data.pic?.addSchemeIfNeed()
+        imageView.kf.setImage(with: pic, options: [.processor(DownsamplingImageProcessor(size: CGSize(width: 640, height: 360)))])
+        let avatar = data.avatar(size: 240)
+        avatarView.isHidden = avatar == nil
+        let processor = DownsamplingImageProcessor(size: CGSize(width: 80, height: 80))
+            |> RoundCornerImageProcessor(radius: .widthFraction(0.5))
+        avatarView.kf.setImage(with: avatar, options: [.processor(processor), .cacheSerializer(FormatIndicatedCacheSerializer.png)])
         updateStyle()
     }
 
@@ -170,6 +166,9 @@ class FeedCollectionViewCell: BLMotionCollectionViewCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         onLongPress = nil
+        imageView.kf.cancelDownloadTask()
+        avatarView.kf.cancelDownloadTask()
+        imageView.image = nil
         avatarView.image = nil
         stopScroll()
     }

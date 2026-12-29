@@ -20,10 +20,13 @@ class WeeklyWatchViewController: StandardVideoCollectionViewController<VideoDeta
     }
 
     override func request(page: Int) async throws -> [VideoDetail.Info] {
-        list = try await WebRequest.requestWeeklyWatchList()
-        if let item = list.first {
-            collectionVC.headerText = "\(item.name)  \(item.subject)"
+        let weeklyList = try await WebRequest.requestWeeklyWatchList()
+        try Task.checkCancellation()
+        if let item = weeklyList.first {
             let data = try await WebRequest.requestWeeklyWatch(wid: item.number)
+            try Task.checkCancellation()
+            list = weeklyList
+            collectionVC.headerText = "\(item.name)  \(item.subject)"
             return data
         } else {
             throw NSError(domain: "", code: -1)

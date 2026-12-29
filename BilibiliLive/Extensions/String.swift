@@ -10,13 +10,15 @@ import Foundation
 extension String {
     static func += (lhs: inout String, rhs: Int) {
         if let number = Int(lhs) {
-            lhs = String(number + rhs)
+            let (result, overflow) = number.addingReportingOverflow(rhs)
+            if !overflow { lhs = String(result) }
         }
     }
 
     static func -= (lhs: inout String, rhs: Int) {
         if let number = Int(lhs) {
-            lhs = String(number - rhs)
+            let (result, overflow) = number.subtractingReportingOverflow(rhs)
+            if !overflow { lhs = String(result) }
         }
     }
 

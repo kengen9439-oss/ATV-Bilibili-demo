@@ -9,6 +9,7 @@ import Foundation
 import ObjectiveC
 import UIKit
 
+@MainActor
 class AVInfoPanelCollectionViewThumbnailCellHook {
     @discardableResult
     static func start() -> Bool {
@@ -60,10 +61,12 @@ private extension UICollectionViewCell {
         let autoreleasingClassBuffer = AutoreleasingUnsafeMutablePointer<AnyClass>(classBuffer)
         let actualClassCount = Int(objc_getClassList(autoreleasingClassBuffer, Int32(expectedClassCount)))
 
-        let matchedClasses = UnsafeBufferPointer(start: classBuffer, count: actualClassCount)
+        // Additional classes may be registered between the two runtime calls.
+        guard actualClassCount > 0 else { return [] }
+        let matchedClasses = UnsafeBufferPointer(start: classBuffer, count: min(actualClassCount, expectedClassCount))
             .compactMap { $0 }
             .filter { targetClass in
-                let className = NSStringFromClass(targetClass)
+                let className = String(cString: class_getName(targetClass))
                 return className.contains(infoPanelClassNameMarker) &&
                     isSubclass(targetClass, of: UICollectionViewCell.self)
             }
@@ -95,15 +98,16 @@ private extension UICollectionViewCell {
         let swizzleKey = "\(NSStringFromClass(targetClass))::\(NSStringFromSelector(originalSelector))"
         guard !swizzledMethodKeys.contains(swizzleKey) else { return false }
         guard let originalMethod = class_getInstanceMethod(targetClass, originalSelector),
-              let baseSwizzledMethod = class_getInstanceMethod(UICollectionViewCell.self, swizzledSelector)
+              let baseSwizzledMethod = class_getInstanceMethod(UICollectionViewCell.self, swizzledSelector),
+              let originalTypes = method_getTypeEncoding(originalMethod),
+              let hookTypes = method_getTypeEncoding(baseSwizzledMethod),
+              strcmp(originalTypes, hookTypes) == 0
         else { return false }
 
-        class_addMethod(targetClass,
-                        swizzledSelector,
-                        method_getImplementation(baseSwizzledMethod),
-                        method_getTypeEncoding(baseSwizzledMethod))
-
-        guard let targetSwizzledMethod = class_getInstanceMethod(targetClass, swizzledSelector) else { return false }
+        // Never exchange an inherited hook on UICollectionViewCell itself.
+        guard class_addMethod(targetClass, swizzledSelector,
+                              method_getImplementation(baseSwizzledMethod), hookTypes),
+              let targetSwizzledMethod = class_getInstanceMethod(targetClass, swizzledSelector) else { return false }
 
         let didAddOriginalMethod = class_addMethod(targetClass,
                                                    originalSelector,
@@ -123,14 +127,14 @@ private extension UICollectionViewCell {
         return true
     }
 
-    @objc func swizz_setTitle(_ title: String) {
+    @objc dynamic func swizz_setTitle(_ title: AnyObject?) {
         // 调用原实现 (已被交换)
         swizz_setTitle(title)
-        avInfoPanelActionTitle = title
+        avInfoPanelActionTitle = (title as? String).flatMap { $0.isEmpty ? nil : $0 }
         contentView.subviews.compactMap { $0 as? UILabel }.forEach { $0.textColor = .white }
     }
 
-    @objc func swizz_didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
+    @objc dynamic func swizz_didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
         // 调用原实现
         swizz_didUpdateFocus(in: context, with: coordinator)
 
@@ -138,14 +142,15 @@ private extension UICollectionViewCell {
         guard className.contains("AVInfoPanel") else { return }
 
         // 强制白色文字 (视觉一致性)
-        recursiveApplyWhiteText(to: self)
+        var firstTitle: String?
+        applyWhiteText(to: self, firstTitle: &firstTitle)
 
         guard isFocused else { return }
 
         // 尝试多种方式提取标题
         let title = avInfoPanelActionTitle ??
-            accessibilityLabel ??
-            recursiveFindTitle(in: self)
+            accessibilityLabel.flatMap { $0.isEmpty ? nil : $0 } ??
+            firstTitle
 
         if let title = title {
             NotificationCenter.default.post(name: Self.infoActionFocusedNotification,
@@ -154,25 +159,16 @@ private extension UICollectionViewCell {
         }
     }
 
-    private func recursiveApplyWhiteText(to view: UIView) {
+    private func applyWhiteText(to view: UIView, firstTitle: inout String?) {
         if let label = view as? UILabel {
             label.textColor = .white
-        }
-        for subview in view.subviews {
-            recursiveApplyWhiteText(to: subview)
-        }
-    }
-
-    private func recursiveFindTitle(in view: UIView) -> String? {
-        if let label = view as? UILabel, let text = label.text, !text.isEmpty {
-            return text
-        }
-        for subview in view.subviews {
-            if let found = recursiveFindTitle(in: subview) {
-                return found
+            if firstTitle == nil, let text = label.text, !text.isEmpty {
+                firstTitle = text
             }
         }
-        return nil
+        for subview in view.subviews {
+            applyWhiteText(to: subview, firstTitle: &firstTitle)
+        }
     }
 
     var avInfoPanelActionTitle: String? {

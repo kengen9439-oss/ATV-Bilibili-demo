@@ -6,6 +6,7 @@
 //
 
 import AVKit
+import SnapKit
 import UIKit
 
 class DebugPlugin: NSObject, CommonPlayerPlugin {

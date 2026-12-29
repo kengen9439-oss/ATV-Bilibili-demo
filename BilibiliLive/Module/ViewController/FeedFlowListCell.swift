@@ -91,11 +91,8 @@ final class FeedFlowListCell: BLMotionCollectionViewCell {
         metaLabel.text = item.listMetaText
         self.isCurrent = isCurrent
 
-        if let coverURL = item.coverURL {
-            imageView.kf.setImage(with: coverURL)
-        } else {
-            imageView.image = nil
-        }
+        imageView.kf.setImage(with: item.coverURL,
+                              options: [.processor(DownsamplingImageProcessor(size: CGSize(width: 372, height: 248)))])
 
         var leftItems = [DisplayOverlay.DisplayOverlayItem]()
         var rightItems = [DisplayOverlay.DisplayOverlayItem]()
@@ -115,6 +112,12 @@ final class FeedFlowListCell: BLMotionCollectionViewCell {
         updateAppearance()
     }
 
+    func setCurrent(_ current: Bool) {
+        guard isCurrent != current else { return }
+        isCurrent = current
+        updateAppearance()
+    }
+
     override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
         super.didUpdateFocus(in: context, with: coordinator)
         coordinator.addCoordinatedAnimations {
@@ -130,10 +133,11 @@ final class FeedFlowListCell: BLMotionCollectionViewCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         onLongPress = nil
+        imageView.kf.cancelDownloadTask()
+        imageView.image = nil
     }
 
     private func updateAppearance() {
-        blurBackgroundView.effect = UIBlurEffect(style: .dark)
         if isFocused {
             blurBackgroundView.contentView.backgroundColor = BLTheme.focusSurface
             blurBackgroundView.layer.borderWidth = 2.0

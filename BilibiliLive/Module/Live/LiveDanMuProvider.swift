@@ -20,8 +20,10 @@ class LiveDanMuProvider: DanmuProviderProtocol {
     private let roomID: Int
     private var token = ""
     private var danmuSet = Set<String>()
-    private var danmuSetClearTimer: Timer?
-    private let throttleLock = NSLock()
+    private var dedupWindowStart: TimeInterval = 0
+    private var generation = UUID()
+    private var queuedBytes = 0
+    private let parseQueue = DispatchQueue(label: "LiveDanMuProvider.parse", qos: .userInitiated)
     private var throttleWindowStart: TimeInterval = 0
     private var throttleEmittedCount = 0
     private let maxNormalDanmuPerSecond = 24
@@ -34,15 +36,20 @@ class LiveDanMuProvider: DanmuProviderProtocol {
     }
 
     deinit {
-        stop()
+        heartBeatTimer?.invalidate()
+        websocket?.close(sending: .normalClosure)
     }
 
     func playerTimeChange(time: TimeInterval) {}
 
-    func start() async throws {
+    @MainActor func start() async throws {
+        try Task.checkCancellation()
         stop()
+        let session = generation
         let info = try await WebRequest.requestDanmuServerInfo(roomID: roomID)
-        guard let server = info.host_list.first else {
+        try Task.checkCancellation()
+        guard session == generation else { return }
+        guard let server = info.host_list.first(where: { !$0.host.isEmpty && (1...65535).contains($0.wss_port) }) else {
             Logger.info("Get room server info Fail")
             return
         }
@@ -53,28 +60,29 @@ class LiveDanMuProvider: DanmuProviderProtocol {
         afheaders.add(HTTPHeader(name: "Referer", value: Keys.referer))
 
         websocket = AF.webSocketRequest(to: "wss://\(server.host):\(server.wss_port)/sub", headers: afheaders).streamMessageEvents { [weak self] event in
-            self?.handleWebsocketEvent(event: event)
-        }
-
-        if enableDanmuRemoveDup {
-            danmuSetClearTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) {
-                [weak self] _ in
-                self?.danmuSet.removeAll(keepingCapacity: true)
+            MainActor.callSafely { [weak self] in
+                guard let self, self.generation == session else { return }
+                self.handleWebsocketEvent(event: event)
             }
         }
     }
 
-    func stop() {
-        websocket?.close(sending: .normalClosure)
+    @MainActor func stop() {
+        generation = UUID()
         heartBeatTimer?.invalidate()
+        heartBeatTimer = nil
+        websocket?.close(sending: .normalClosure)
+        websocket = nil
+        token = ""
+        queuedBytes = 0
+        throttleEmittedCount = 0
+        dedupWindowStart = ProcessInfo.processInfo.systemUptime
         danmuSet.removeAll()
-        danmuSetClearTimer?.invalidate()
-        if let historyStore {
-            DispatchQueue.main.async { historyStore.saveNow() }
-        }
+        historyStore?.saveNow()
     }
 
     private func setupHeartBeat() {
+        heartBeatTimer?.invalidate()
         heartBeatTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true, block: { [weak self] _ in
             self?.sendHeartBeat()
         })
@@ -82,7 +90,7 @@ class LiveDanMuProvider: DanmuProviderProtocol {
     }
 
     private func getHeartbeatPackage() -> Data {
-        let data = "[object Object]".data(using: .utf8)!
+        let data = Data("[object Object]".utf8)
         let header = LiveWSHeader.encode(operatorType: .heartBeat, data: data)
         return header
     }
@@ -102,115 +110,107 @@ class LiveDanMuProvider: DanmuProviderProtocol {
 // MARK: Data parse
 
 extension LiveDanMuProvider {
-    private func parseData(data: Data) {
-        guard data.count >= MemoryLayout<LiveWSHeader>.size else {
-            Logger.warn("[live] malformed ws packet (too short): \(data.count)")
-            return
-        }
-        let header = LiveWSHeader.decode(data: data)
-        let start = Int(header.headerSize)
-        let end = Int(header.size)
-        guard start >= MemoryLayout<LiveWSHeader>.size, end >= start, end <= data.count else {
-            Logger.warn("[live] malformed ws header bounds: start=\(start) end=\(end) count=\(data.count)")
-            return
-        }
-        let contentData = data.subdata(in: start..<end)
-        let operatorType = OperatorType(rawValue: header.operatorType)
-        switch operatorType {
-        case nil:
-            Logger.warn("[live] unknown operatorType: \(header.operatorType)")
-        case .authReply:
-            print("get authReply")
-        case .heaerBeatReply:
-            print("get heaerBeatReply")
-        case .normal:
-            if header.protocolType == 0 {
-                parseNormalData(data: contentData)
-            } else if let data = brotliDcompressor.decompressed(compressed: contentData) {
-                parseData(data: data)
-            } else {
-                parseNormalData(data: contentData)
-            }
-        default:
-            print("get", operatorType?.rawValue ?? 0)
-        }
-
-        let nextData = data.dropFirst(end)
-        if nextData.count > header.headerSize {
-            parseData(data: Data(nextData))
-        }
+    private struct Message {
+        let text: String
+        let history: LiveDanmuHistoryItem?
     }
 
-    private func parseNormalData(data: Data) {
-        guard let dataStr = String(data: data, encoding: .utf8) else {
-            print("decode fail")
-            return
-        }
-        dataStr.components(separatedBy: CharacterSet.controlCharacters)
-            .map { JSON(parseJSON: $0) }
-            .forEach { json in
-                let cmd = json["cmd"].stringValue
-                switch cmd {
-                case "DANMU_MSG":
-                    recordHistory(LiveDanmuHistoryItem(danmuMsgInfo: json["info"]))
-                    if let str = json["info"][1].string {
-                        let model = DanmakuTextCellModel(str: str)
-                        sentDanmuModel(model)
-                    }
-                case "DM_INTERACTION":
-                    guard let data = json["data"]["data"].string else { return }
-                    let comboArr = JSON(parseJSON: data)["combo"]
-                    for combo in comboArr.arrayValue {
-                        if let str = combo["content"].string {
-                            let model = DanmakuTextCellModel(str: str)
-                            sentDanmuModel(model)
-                        }
-                    }
-                case "SUPER_CHAT_MESSAGE":
-                    recordHistory(LiveDanmuHistoryItem(superChat: json["data"]))
-                    if let str = json["data"]["message"].string {
-                        let model = DanmakuTextCellModel(str: str)
-                        model.type = .top
-                        model.displayTime = 60
-                        sentDanmuModel(model)
-                    }
-                default:
-                    break
+    // Keep decompression and JSON decoding off the render thread. Only the main queue
+    // mutates connection state, deduplication windows and the observable history.
+    private func enqueue(_ data: Data) {
+        let cost = max(64 * 1024, data.count)
+        guard !data.isEmpty, cost <= 4 * 1024 * 1024 - queuedBytes else { return }
+        queuedBytes += cost
+        let session = generation
+        let decoder = brotliDcompressor
+        parseQueue.async { [weak self] in
+            guard self != nil else { return }
+            var budget = 4 * 1024 * 1024
+            var messages = [Message]()
+            Self.parseData(data, decoder: decoder, depth: 0, budget: &budget, messages: &messages)
+            DispatchQueue.main.async { [weak self, messages] in
+                guard let self, session == self.generation else { return }
+                self.queuedBytes -= cost
+                for message in messages {
+                    if let history = message.history { self.historyStore?.append(history) }
+                    self.sendText(message.text, pinned: message.history?.isSuperChat == true)
                 }
             }
-    }
-
-    private func recordHistory(_ item: LiveDanmuHistoryItem?) {
-        guard let item, let historyStore else { return }
-        if Thread.isMainThread {
-            historyStore.append(item)
-        } else {
-            DispatchQueue.main.async { historyStore.append(item) }
         }
     }
 
-    private func allowDanmuEmission(isPinned: Bool) -> Bool {
-        if isPinned { return true }
-        let now = Date().timeIntervalSinceReferenceDate
-        throttleLock.lock()
-        defer { throttleLock.unlock() }
-        if now - throttleWindowStart >= 1.0 {
-            throttleWindowStart = now
-            throttleEmittedCount = 0
-        }
-        guard throttleEmittedCount < maxNormalDanmuPerSecond else { return false }
-        throttleEmittedCount += 1
-        return true
-    }
-
-    private func sentDanmuModel(_ model: DanmakuTextCellModel) {
-        if enableDanmuRemoveDup {
-            if danmuSet.contains(model.text) {
-                return
+    private static func parseData(_ data: Data, decoder: BrotliDecompressor, depth: Int,
+                                  budget: inout Int, messages: inout [Message]) {
+        guard depth <= 2, data.count <= budget else { return }
+        budget -= data.count
+        var offset = data.startIndex
+        while let header = LiveWSHeader.decode(data: data, at: offset) {
+            let size = Int(header.size)
+            let start = Int(header.headerSize)
+            guard start >= MemoryLayout<LiveWSHeader>.size, size >= start, size <= data.endIndex - offset else { return }
+            let content = data[(offset + start)..<(offset + size)]
+            offset += size
+            guard header.operatorType == OperatorType.normal.rawValue, !content.isEmpty else { continue }
+            if header.protocolType == 3 {
+                guard depth < 2, budget > 0,
+                      let decoded = decoder.decompressed(compressed: content) else { continue }
+                parseData(decoded, decoder: decoder, depth: depth + 1, budget: &budget, messages: &messages)
+            } else {
+                parseNormalData(content, messages: &messages)
             }
-            danmuSet.insert(model.text)
         }
-        guard allowDanmuEmission(isPinned: model.type == .top) else { return }
+    }
+
+    private static func parseNormalData(_ data: Data, messages: inout [Message]) {
+        let parts: [Data] = data.split(maxSplits: 1024, whereSeparator: { $0 < 0x20 })
+        for part in parts {
+            guard let json = try? JSON(data: part) else { continue }
+            switch json["cmd"].stringValue {
+            case "DANMU_MSG":
+                if let item = LiveDanmuHistoryItem(danmuMsgInfo: json["info"]) {
+                    messages.append(Message(text: item.text, history: item))
+                }
+            case "DM_INTERACTION":
+                guard let value = json["data"]["data"].string else { continue }
+                for combo in JSON(parseJSON: value)["combo"].arrayValue {
+                    if let text = combo["content"].string {
+                        messages.append(Message(text: text, history: nil))
+                    }
+                }
+            case "SUPER_CHAT_MESSAGE":
+                if let item = LiveDanmuHistoryItem(superChat: json["data"]) {
+                    messages.append(Message(text: item.text, history: item))
+                }
+            default:
+                break
+            }
+        }
+    }
+
+    private func sendText(_ text: String, pinned: Bool) {
+        guard !text.isEmpty, text.utf8.count <= 4096 else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if enableDanmuRemoveDup {
+            if now - dedupWindowStart >= 60 || danmuSet.count >= 2048 {
+                dedupWindowStart = now
+                danmuSet.removeAll(keepingCapacity: true)
+            }
+            guard danmuSet.insert(text).inserted else { return }
+        }
+        if !pinned {
+            if now - throttleWindowStart >= 1 {
+                throttleWindowStart = now
+                throttleEmittedCount = 0
+            }
+            guard throttleEmittedCount < maxNormalDanmuPerSecond else { return }
+            throttleEmittedCount += 1
+        }
+        // Constructing the model measures the text and allocates fonts.
+        let model = DanmakuTextCellModel(str: text)
+        if pinned {
+            model.type = .top
+            model.displayTime = 60
+        }
         onSendTextModel.send(model)
     }
 }
@@ -218,20 +218,19 @@ extension LiveDanMuProvider {
 // MARK: WebSocketDelegate
 
 extension LiveDanMuProvider {
-    func handleWebsocketEvent(event: WebSocketRequest.Event<URLSessionWebSocketTask.Message, Never>) {
+    @MainActor private func handleWebsocketEvent(event: WebSocketRequest.Event<URLSessionWebSocketTask.Message, Never>) {
         switch event.kind {
         case .connected:
-            Logger.info("websocket connected")
             sendJoinLiveRoom()
             setupHeartBeat()
-        case .disconnected:
-            Logger.info("websocket disconnected")
         case let .receivedMessage(message):
             if case let .data(data) = message {
-                parseData(data: data)
+                enqueue(data)
             }
         default:
-            Logger.warn(event)
+            // Raw message streams have no serializer errors. The remaining
+            // events are disconnect and completion (including network failure).
+            stop()
         }
     }
 }
@@ -244,7 +243,8 @@ private struct LiveWSHeader {
     var sequence: UInt32 = .init(UInt32(1).bigEndian)
 
     static func encode(operatorType: OperatorType, data: Data) -> Data {
-        let size = UInt32(data.count) + UInt32(MemoryLayout<LiveWSHeader>.size)
+        guard data.count <= Int(UInt32.max) - MemoryLayout<LiveWSHeader>.size else { return Data() }
+        let size = UInt32(data.count + MemoryLayout<LiveWSHeader>.size)
         let header = LiveWSHeader(size: size.bigEndian, operatorType: operatorType.value)
         var headerData = withUnsafePointer(to: header) { p in
             return Data(bytes: p, count: MemoryLayout<LiveWSHeader>.size)
@@ -253,8 +253,13 @@ private struct LiveWSHeader {
         return headerData
     }
 
-    static func decode(data: Data) -> LiveWSHeader {
-        var header = (data as NSData).bytes.bindMemory(to: LiveWSHeader.self, capacity: data.count).pointee
+    static func decode(data: Data, at offset: Int) -> LiveWSHeader? {
+        let size = MemoryLayout<LiveWSHeader>.size
+        guard offset >= data.startIndex, data.endIndex - offset >= size else { return nil }
+        var header = LiveWSHeader(size: 0, operatorType: 0)
+        withUnsafeMutableBytes(of: &header) { bytes in
+            _ = data.copyBytes(to: bytes, from: offset..<(offset + size))
+        }
         header.headerSize = header.headerSize.bigEndian
         header.protocolType = header.protocolType.bigEndian
         header.operatorType = header.operatorType.bigEndian

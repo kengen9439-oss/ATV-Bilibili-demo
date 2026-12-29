@@ -16,10 +16,15 @@ class StandardVideoCollectionViewController<T: PlayableData>: UIViewController, 
     let collectionVC = FeedCollectionViewController()
     var lastReloadDate = Date()
     var reloadInterval: TimeInterval = 60 * 60
-    var reloading = false
+    private var loadTask: Task<Void, Never>?
     private var page = 0
     override var preferredFocusEnvironments: [UIFocusEnvironment] {
-        return [collectionVC.collectionView]
+        guard let collection = collectionVC.collectionView else { return super.preferredFocusEnvironments }
+        return [collection]
+    }
+
+    deinit {
+        loadTask?.cancel()
     }
 
     override func viewDidLoad() {
@@ -35,11 +40,20 @@ class StandardVideoCollectionViewController<T: PlayableData>: UIViewController, 
         autoReloadIfNeed()
     }
 
+    override func willMove(toParent parent: UIViewController?) {
+        super.willMove(toParent: parent)
+        if parent == nil, let task = loadTask {
+            task.cancel()
+            loadTask = nil
+            if page == 0 { lastReloadDate = .distantPast }
+        }
+    }
+
     func setupCollectionView() {
         collectionVC.pageSize = 20
-        collectionVC.didSelect = {
-            [weak self] in
-            self?.goDetail(with: $0 as! T)
+        collectionVC.didSelect = { [weak self] item in
+            guard let self, let record = item as? T, self.presentedViewController == nil else { return }
+            self.goDetail(with: record)
         }
         collectionVC.loadMore = {
             [weak self] in
@@ -73,40 +87,45 @@ class StandardVideoCollectionViewController<T: PlayableData>: UIViewController, 
     }
 
     func reloadData() {
-        Task {
-            await reallyReloadData()
-        }
+        guard isViewLoaded else { return }
+        loadTask?.cancel()
+        lastReloadDate = Date()
+        loadPage(1)
     }
 
     func reallyReloadData() async {
-        if reloading { return }
-        reloading = true
-        defer {
-            reloading = false
-        }
-        lastReloadDate = Date()
-        page = 1
-        do {
-            let res = try await request(page: 1)
-            collectionVC.displayDatas = []
-            collectionVC.appendData(displayData: res)
-        } catch let err {
-            let alert = UIAlertController(title: "Error", message: "\(err)", preferredStyle: .alert)
-            alert.addAction(.init(title: "Ok", style: .cancel))
-            present(alert, animated: true)
-        }
+        reloadData()
+        await loadTask?.value
     }
 
     // MARK: - Private
 
     private func loadMore() {
-        guard supportPullToLoad() else { return }
-        Task {
+        guard loadTask == nil, page > 0, supportPullToLoad() else { return }
+        loadPage(page + 1)
+    }
+
+    private func loadPage(_ number: Int) {
+        loadTask = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
             do {
-                if let res = (try? await request(page: page + 1)) {
-                    collectionVC.appendData(displayData: res)
-                    page = page + 1
+                let result = try await self.request(page: number)
+                guard !Task.isCancelled else { return }
+                self.page = number
+                // A short page may request the next one synchronously.
+                self.loadTask = nil
+                self.collectionVC.appendData(displayData: result, replacing: number == 1)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.loadTask = nil
+                guard number == 1 else { return }
+                guard self.viewIfLoaded?.window != nil, self.presentedViewController == nil else {
+                    self.lastReloadDate = .distantPast
+                    return
                 }
+                let alert = UIAlertController(title: "Error", message: "\(error)", preferredStyle: .alert)
+                alert.addAction(.init(title: "Ok", style: .cancel))
+                self.present(alert, animated: true)
             }
         }
     }
@@ -114,9 +133,7 @@ class StandardVideoCollectionViewController<T: PlayableData>: UIViewController, 
     func autoReloadIfNeed() {
         guard isViewLoaded, view.window != nil else { return }
         guard Date().timeIntervalSince(lastReloadDate) > reloadInterval else { return }
-        Task {
-            await reallyReloadData()
-        }
+        reloadData()
     }
 
     @objc private func didBecomeActive() {

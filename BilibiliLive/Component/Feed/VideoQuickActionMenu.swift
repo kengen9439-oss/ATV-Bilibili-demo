@@ -15,6 +15,7 @@ final class VideoQuickActionMenu {
     /// 本次运行中通过快捷菜单成功加入稍后再看的视频
     private var addedToViewAids = Set<Int>()
     private var inFlightAids = Set<Int>()
+    private var accountID: Int?
 
     private init() {}
 
@@ -25,7 +26,13 @@ final class VideoQuickActionMenu {
                  ownerName: String? = nil,
                  from presenter: UIViewController)
     {
-        guard aid > 0 else { return }
+        guard aid > 0, presenter.viewIfLoaded?.window != nil, presenter.presentedViewController == nil else { return }
+        let mid = ApiRequest.getToken()?.mid
+        if accountID != mid {
+            accountID = mid
+            addedToViewAids.removeAll()
+            inFlightAids.removeAll()
+        }
         let alert = UIAlertController(title: title, message: nil, preferredStyle: .actionSheet)
 
         alert.addAction(UIAlertAction(title: "查看详情与评论", style: .default) { [weak presenter] _ in
@@ -35,7 +42,8 @@ final class VideoQuickActionMenu {
         })
 
         if let ownerMid, ownerMid > 0 {
-            let upTitle = (ownerName?.isEmpty == false) ? "进入博主主页（\(ownerName!)）" : "进入博主主页"
+            let name = ownerName ?? ""
+            let upTitle = name.isEmpty ? "进入博主主页" : "进入博主主页（\(name)）"
             alert.addAction(UIAlertAction(title: upTitle, style: .default) { [weak presenter] _ in
                 guard let presenter else { return }
                 let upSpaceVC = UpSpaceViewController()
@@ -71,12 +79,14 @@ final class VideoQuickActionMenu {
     private func addToView(aid: Int, presenter: UIViewController?) {
         guard !inFlightAids.contains(aid) else { return }
         inFlightAids.insert(aid)
-        Task { [weak self] in
+        Task { [weak self, weak presenter, accountID] in
             do {
                 try await WebRequest.requestAddToView(aid: aid)
+                guard self?.accountID == accountID else { return }
                 self?.inFlightAids.remove(aid)
                 self?.addedToViewAids.insert(aid)
             } catch let err {
+                guard self?.accountID == accountID else { return }
                 self?.inFlightAids.remove(aid)
                 self?.showError(title: "加入稍后再看失败", error: err, presenter: presenter)
             }
@@ -86,12 +96,14 @@ final class VideoQuickActionMenu {
     private func removeFromToView(aid: Int, presenter: UIViewController?) {
         guard !inFlightAids.contains(aid) else { return }
         inFlightAids.insert(aid)
-        Task { [weak self] in
+        Task { [weak self, weak presenter, accountID] in
             do {
                 try await WebRequest.requestRemoveToView(aid: aid)
+                guard self?.accountID == accountID else { return }
                 self?.inFlightAids.remove(aid)
                 self?.addedToViewAids.remove(aid)
             } catch let err {
+                guard self?.accountID == accountID else { return }
                 self?.inFlightAids.remove(aid)
                 self?.showError(title: "移出稍后再看失败", error: err, presenter: presenter)
             }
@@ -109,7 +121,7 @@ final class VideoQuickActionMenu {
                 self?.showError(title: "获取收藏夹失败", error: err, presenter: presenter)
                 return
             }
-            guard let presenter, presenter.viewIfLoaded?.window != nil else { return }
+            guard let presenter, presenter.viewIfLoaded?.window != nil, presenter.presentedViewController == nil else { return }
             let alert = UIAlertController(title: "收藏", message: nil, preferredStyle: .actionSheet)
             for fav in favList {
                 alert.addAction(UIAlertAction(title: fav.title, style: .default) { _ in
@@ -124,7 +136,7 @@ final class VideoQuickActionMenu {
     // MARK: - Helper
 
     private func showError(title: String, error: Error, presenter: UIViewController?) {
-        guard let presenter, presenter.viewIfLoaded?.window != nil else { return }
+        guard let presenter, presenter.viewIfLoaded?.window != nil, presenter.presentedViewController == nil else { return }
         var message = "\(error)"
         if let requestError = error as? RequestError,
            case let .statusFail(code, msg) = requestError

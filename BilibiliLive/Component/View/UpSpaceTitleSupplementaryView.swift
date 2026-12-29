@@ -5,6 +5,7 @@
 //  Created by bitxeno on 2025/11/27.
 //
 
+import Kingfisher
 import SnapKit
 import UIKit
 
@@ -17,6 +18,7 @@ class UpSpaceTitleSupplementaryView: UICollectionReusableView {
     let blockButton = BLCustomButton()
     let sortButton = BLCustomButton()
     private let focusGuide = UIFocusGuide()
+    private var blockRequestID: UUID?
 
     var onFollowTapped: ((Bool) -> Void)?
     var onBlockTapped: ((Bool) -> Void)?
@@ -31,6 +33,17 @@ class UpSpaceTitleSupplementaryView: UICollectionReusableView {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError()
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        imageView.kf.cancelDownloadTask()
+        imageView.image = nil
+        blockRequestID = nil
+        mid = nil
+        onBlockTapped = nil
+        onFollowTapped = nil
+        onSortTapped = nil
     }
 
     private func setupUI() {
@@ -136,12 +149,20 @@ class UpSpaceTitleSupplementaryView: UICollectionReusableView {
     }
 
     @objc private func blockButtonTapped() {
+        guard let mid, blockRequestID == nil else { return }
+        let requestID = UUID()
+        blockRequestID = requestID
         blockButton.isOn.toggle()
-
-        if let mid = mid {
-            WebRequest.block(mid: mid, block: blockButton.isOn) { [weak self] _ in
-                guard let self else { return }
-                self.onBlockTapped?(self.blockButton.isOn)
+        let blocked = blockButton.isOn
+        WebRequest.block(mid: mid, block: blocked) { [weak self] result in
+            guard let self, self.blockRequestID == requestID else { return }
+            self.blockRequestID = nil
+            guard self.mid == mid else { return }
+            if case .failure = result {
+                self.blockButton.isOn = !blocked
+            } else {
+                self.blockButton.isOn = blocked
+                self.onBlockTapped?(blocked)
             }
         }
     }

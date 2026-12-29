@@ -316,6 +316,19 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
 
     private var playlists = [String]()
     private var subtitles = [String: String]()
+    private let subtitleLock = NSLock()
+
+    private func cachedSubtitle(for key: String) -> String? {
+        subtitleLock.lock()
+        defer { subtitleLock.unlock() }
+        return subtitles[key]
+    }
+
+    private func cacheSubtitle(_ content: String, for key: String) {
+        subtitleLock.lock()
+        subtitles[key] = content
+        subtitleLock.unlock()
+    }
     private var videoInfo = [PlaybackInfo]()
     private var primaryAudioInfo: VideoPlayURLInfo.DashInfo.DashMediaInfo?
     private var iframeStreamInfo: VideoPlayURLInfo.DashInfo.DashMediaInfo?
@@ -495,7 +508,8 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
     /// 3.17Mbps 的流被上调到 4.81Mbps。真实平均值仍通过 AVERAGE-BANDWIDTH 如实声明，
     /// 稳态选流靠它，所以这里的峰值宁可略高。
     private static func peakBandwidth(forAverage average: Int) -> Int {
-        return Int(Double(average) * 1.5)
+        guard average > 0 else { return 1 }
+        return average + min(average / 2, Int.max - average)
     }
 
     private static func normalizedHLSFrameRate(_ raw: String?) -> String {
@@ -654,7 +668,7 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
                 }
             }
         }
-        if let streamIndex, streamIndex < info.dash.video.count {
+        if let streamIndex, info.dash.video.indices.contains(streamIndex) {
             videos = [info.dash.video[streamIndex]]
         } else if let maxQuality {
             let matching = videos.filter { $0.id == maxQuality }.sorted { lhs, rhs in
@@ -728,11 +742,11 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
         let sidxResult = await segmentInfoCache.sidx(from: info.info, preferredHost: preferredHost, referer: referer)
         let inits = info.info.segment_base.initialization.components(separatedBy: "-")
         guard let moovIdxStr = inits.last,
-              let moovIdx = Int(moovIdxStr),
+              let moovIdx = Int(moovIdxStr), moovIdx >= 0, moovIdx < Int.max,
               let moovOffset = inits.first,
               let offsetStr = info.info.segment_base.index_range.components(separatedBy: "-").last,
               var offset = Int(offsetStr),
-              let sidxResult = sidxResult
+              let sidxResult = sidxResult, sidxResult.sidx.canAddressSegments(after: offset)
         else {
             if info.isVideo {
                 currentSegmentHost = URLComponents(string: info.url)?.host
@@ -948,7 +962,7 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
         // 1. 如果用户手动选择了具体的流（streamIndex 不为 nil），只使用该流
         // 2. 如果用户手动选择了画质（maxQuality 不为 nil），只保留该画质的流（强制模式）
         // 3. 如果是默认模式，使用设置限制并保留多级画质作为后备（自适应模式）
-        if let streamIndex = streamIndex, streamIndex < info.dash.video.count {
+        if let streamIndex, info.dash.video.indices.contains(streamIndex) {
             // 用户选择了具体的流，直接使用该流
             videos = [info.dash.video[streamIndex]]
         } else if let maxQuality = maxQuality {
@@ -1215,39 +1229,46 @@ private extension BilibiliVideoResourceLoaderDelegate {
             return
         }
         let urlStr = customUrl.absoluteString
-        Logger.debug("handleCustomPlaylistRequest: \(urlStr)")
         if urlStr == URLs.play {
             report(loadingRequest, content: masterPlaylist)
             return
         }
 
-        if urlStr.hasPrefix(URLs.customPrefix), let index = Int(customUrl.lastPathComponent) {
+        if urlStr.hasPrefix(URLs.customPrefix), let index = Int(customUrl.lastPathComponent),
+           playlists.indices.contains(index) {
             let playlist = playlists[index]
             report(loadingRequest, content: playlist)
             return
         }
-        if urlStr.hasPrefix(URLs.customDashPrefix), let index = Int(customUrl.lastPathComponent) {
+        if urlStr.hasPrefix(URLs.customDashPrefix), let index = Int(customUrl.lastPathComponent),
+           videoInfo.indices.contains(index) {
             let info = videoInfo[index]
             Task {
                 report(loadingRequest, content: await getVideoPlayList(info: info, videoInfoIndex: index))
             }
+            return
         }
         if urlStr.hasPrefix(URLs.customSubtitlePrefix) {
             let url = String(urlStr.dropFirst(URLs.customSubtitlePrefix.count))
             let req = url.removingPercentEncoding ?? url
+            guard let source = URL(string: req), source.host != nil,
+                  ["http", "https"].contains(source.scheme?.lowercased() ?? "") else {
+                reportError(loadingRequest, withErrorCode: badRequestErrorCode)
+                return
+            }
             Task {
                 do {
-                    if subtitles[req] == nil {
-                        let content = try await WebRequest.requestSubtitle(url: URL(string: req)!)
+                    if cachedSubtitle(for: req) == nil {
+                        let content = try await WebRequest.requestSubtitle(url: source)
                         let vtt = BVideoUrlUtils.convertToVTT(subtitle: content)
-                        subtitles[req] = vtt
+                        cacheSubtitle(vtt, for: req)
                     }
                     let port = try self.httpServer.port()
-                    let url = "http://127.0.0.1:\(port)/subtitle?u=" + url
-                    let redirectRequest = URLRequest(url: URL(string: url)!)
-                    let redirectResponse = HTTPURLResponse(url: URL(string: url)!, statusCode: 302, httpVersion: nil, headerFields: nil)
+                    guard let redirectURL = URL(string: "http://127.0.0.1:\(port)/subtitle?u=" + url),
+                          let redirectResponse = HTTPURLResponse(url: redirectURL, statusCode: 302, httpVersion: nil, headerFields: nil)
+                    else { throw URLError(.badURL) }
 
-                    loadingRequest.redirect = redirectRequest
+                    loadingRequest.redirect = URLRequest(url: redirectURL)
                     loadingRequest.response = redirectResponse
                     loadingRequest.finishLoading()
                     return
@@ -1257,14 +1278,14 @@ private extension BilibiliVideoResourceLoaderDelegate {
             }
             return
         }
-        Logger.debug("handle loading \(customUrl)")
+        reportError(loadingRequest, withErrorCode: badRequestErrorCode)
     }
 
     func bindHttpServer() {
         httpServer["/subtitle"] = { [weak self] req in
             if let url = req.queryParams.first(where: { $0.0 == "u" })?.1 {
                 let req = url.removingPercentEncoding ?? url
-                if let content = self?.subtitles[req] {
+                if let content = self?.cachedSubtitle(for: url) ?? self?.cachedSubtitle(for: req) {
                     return HttpResponse.ok(.text(content))
                 }
             }
@@ -1626,7 +1647,7 @@ enum BVideoUrlUtils {
 
     static func convertToVTT(subtitle: [SubtitleContent]) -> String {
         var vtt = "WEBVTT\n\n"
-        for model in subtitle {
+        for model in subtitle where model.from >= 0 && model.to > model.from && model.to < CGFloat(Int.max) {
             let from = convertVTTFormate(model.from)
             let to = convertVTTFormate(model.to)
             // hours:minutes:seconds.millisecond
@@ -1804,19 +1825,23 @@ actor SidxDownloader {
                                  preferredHost: String? = nil,
                                  referer: String = "https://www.bilibili.com/") async -> Data?
     {
+        guard case let .single(expected) = MediaRangeParsing.parse(header: "bytes=\(range)", fileLength: nil),
+              expected.length <= 8 * 1024 * 1024 else { return nil }
         let ordered = orderedURLs(urls, preferredHost: preferredHost)
         for url in ordered.prefix(3) {
             guard !Task.isCancelled else { return nil }
             guard let host = URLComponents(string: url)?.host else { continue }
             let response = await Self.session.request(url,
                                                       headers: ["Range": "bytes=\(range)",
+                                                                "Accept-Encoding": "identity",
                                                                 "Referer": referer])
+                .validateMediaRange(expected)
                 .serializingData().response
             let statusCode = response.response?.statusCode ?? 0
             if case let .success(data) = response.result,
                !Task.isCancelled,
-               (200...299).contains(statusCode),
-               !data.isEmpty
+               statusCode == 206,
+               Int64(data.count) == expected.length
             {
                 return data
             }
@@ -1829,6 +1854,8 @@ actor SidxDownloader {
 
     private func downloadSidx(info: VideoPlayURLInfo.DashInfo.DashMediaInfo, preferredHost: String? = nil, referer: String = "https://www.bilibili.com/") async -> SidxResult? {
         let range = info.segment_base.index_range
+        guard case let .single(expected) = MediaRangeParsing.parse(header: "bytes=\(range)", fileLength: nil),
+              expected.length <= 8 * 1024 * 1024 else { return nil }
         let urls = Self.orderedURLs(info.playableURLs, preferredHost: preferredHost)
         for url in urls.prefix(3) {
             guard !Task.isCancelled else { return nil }
@@ -1836,11 +1863,13 @@ actor SidxDownloader {
             let start = Date()
             let response = await Self.session.request(url,
                                                       headers: ["Range": "bytes=\(range)",
+                                                                "Accept-Encoding": "identity",
                                                                 "Referer": referer])
+                .validateMediaRange(expected)
                 .serializingData().response
             if case let .success(res) = response.result,
                !Task.isCancelled,
-               (200...299).contains(response.response?.statusCode ?? 0),
+               response.response?.statusCode == 206, Int64(res.count) == expected.length,
                let segment = SidxParseUtil.processIndexData(data: res),
                !segment.segments.isEmpty
             {

@@ -9,15 +9,19 @@ import Foundation
 
 enum PlayInfoResolver {
     static func resolve(_ playInfo: PlayInfo) async throws -> PlayInfo {
+        try Task.checkCancellation()
         if playInfo.isBangumi {
             return try await resolveBangumi(playInfo)
         }
-        guard !playInfo.isCidVaild else { return playInfo }
         guard playInfo.aid > 0 else {
             throw ValidationError.argumentInvalid(message: "缺少视频 aid，无法解析播放信息")
         }
+        guard !playInfo.isCidVaild else { return playInfo }
         var resolved = playInfo
         resolved.cid = try await WebRequest.requestCid(aid: playInfo.aid)
+        guard resolved.isCidVaild else {
+            throw ValidationError.argumentInvalid(message: "未找到可播放的分集")
+        }
         return resolved
     }
 
@@ -45,12 +49,12 @@ enum PlayInfoResolver {
 
         let matchedEpisode: BangumiInfo.Episode?
         if let epid = resolved.epid, epid > 0 {
-            matchedEpisode = info.episodes.first(where: { $0.id == epid }) ?? info.episodes.first
+            matchedEpisode = info.findEpisodeById(epid)
         } else {
-            matchedEpisode = info.episodes.first
+            matchedEpisode = info.episodes.first ?? info.section?.first?.episodes.first
         }
 
-        if let episode = matchedEpisode {
+        if let episode = matchedEpisode, episode.aid > 0, episode.cid > 0 {
             resolved.epid = episode.id
             resolved.aid = episode.aid
             resolved.cid = episode.cid
@@ -63,6 +67,8 @@ enum PlayInfoResolver {
                     .joined(separator: " ")
                 resolved.title = combinedTitle.isEmpty ? resolved.title : combinedTitle
             }
+        } else {
+            throw ValidationError.argumentInvalid(message: "未找到可播放的剧集")
         }
 
         return resolved

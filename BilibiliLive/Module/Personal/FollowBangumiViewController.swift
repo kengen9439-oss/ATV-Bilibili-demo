@@ -44,6 +44,7 @@ class BangumiListViewController: StandardVideoCollectionViewController<FollowBan
     }
 
     override func goDetail(with record: FollowBangumiListData.Bangumi) {
+        guard record.season_id > 0, presentedViewController == nil else { return }
         let detailVC = VideoDetailViewController.create(seasonId: record.season_id)
         detailVC.present(from: self)
     }
@@ -62,6 +63,14 @@ extension WebRequest {
 
 struct FollowBangumiListData: Codable, Hashable {
     struct Bangumi: Codable, Hashable, DisplayData {
+        private static let publishFormatterLock = NSLock()
+        private static let publishFormatter: DateFormatter = {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+            return formatter
+        }()
+
         let season_id: Int
         let media_id: Int
         let title: String
@@ -84,9 +93,8 @@ struct FollowBangumiListData: Codable, Hashable {
             leftItems.append(DisplayOverlay.DisplayOverlayItem(icon: nil, text: index_show))
             var badge: DisplayOverlay.DisplayOverlayBadge?
             if let pub_time = new_ep?.pub_time {
-                let formatter = DateFormatter()
-                formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-                if let date = formatter.date(from: pub_time), Calendar.current.isDateInToday(date) {
+                let date = Self.publishFormatterLock.withLock { Self.publishFormatter.date(from: pub_time) }
+                if let date, Calendar.current.isDateInToday(date) {
                     badge = .init(text: "更新了!")
                 }
             }

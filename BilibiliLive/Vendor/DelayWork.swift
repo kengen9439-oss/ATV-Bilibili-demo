@@ -25,18 +25,19 @@ class DelayWork {
     /// 提交一个延迟任务
     /// - Parameter work: 要执行的异步任务
     func submit(_ work: @escaping @MainActor () async throws -> Void) {
-        if task == nil, noDelayForFirstTask {
-            Task { @MainActor in
-                try? await work()
-            }
-            return
-        }
-        // 取消前一个未完成的任务
+        let shouldWait = task != nil || !noDelayForFirstTask
+        let nanoseconds = delay * 1_000_000_000
         task?.cancel()
 
-        task = Task { @MainActor in
+        task = Task { @MainActor [weak self] in
+            defer {
+                if !Task.isCancelled { self?.task = nil }
+            }
             do {
-                try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                if shouldWait, nanoseconds > 0, nanoseconds < Double(UInt64.max) {
+                    try await Task.sleep(nanoseconds: UInt64(nanoseconds))
+                }
+                try Task.checkCancellation()
                 try await work()
             } catch {}
         }

@@ -19,6 +19,7 @@ enum LiveError: String, LocalizedError {
     }
 }
 
+@MainActor
 class LivePlayerViewModel {
     init(room: LiveRoom) {
         self.room = room
@@ -26,7 +27,9 @@ class LivePlayerViewModel {
     }
 
     deinit {
-        danMuProvider?.stop()
+        startupTask?.cancel()
+        retryTask?.cancel()
+        historyTask?.cancel()
     }
 
     var onPluginReady: (([CommonPlayerPlugin]) -> Void)?
@@ -35,8 +38,24 @@ class LivePlayerViewModel {
     private let playPlugin = URLPlayPlugin(referer: Keys.liveReferer, isLive: true)
     private let debugPlugin = DebugPlugin()
     private var linePlugin: LineCandidatesPlugin?
+    private var startupTask: Task<Void, Never>?
+    private var retryTask: Task<Void, Never>?
+    private var historyTask: Task<Void, Never>?
+
+    private func stop() {
+        startupTask?.cancel()
+        retryTask?.cancel()
+        historyTask?.cancel()
+        danMuProvider?.stop()
+        danMuProvider = nil
+        playPlugin.onPlayFail = nil
+        linePlugin = nil
+        onPluginReady = nil
+        onError = nil
+    }
 
     func start() {
+        playPlugin.onCleanUp = { [weak self] in self?.stop() }
         playPlugin.onPlayFail = { [weak self] in
             self?.playerDidFailToPlay()
         }
@@ -46,20 +65,29 @@ class LivePlayerViewModel {
         }
 
         onPluginReady?([playPlugin, debugPlugin])
-        Task { @MainActor [weak self] in
+        startupTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
+                try Task.checkCancellation()
                 try await refreshRoomsID()
+                try Task.checkCancellation()
                 try await initPlayer()
+                try Task.checkCancellation()
 
                 let danmu = await initDanmu()
+                try Task.checkCancellation()
                 let linePlugin = LineCandidatesPlugin(candidates: allPlayInfos) { [weak self] url in
-                    self?.playPlugin.play(urlString: url)
+                    guard let self, let selected = self.allPlayInfos.first(where: { $0.url == url }) else { return }
+                    self.retryTask?.cancel()
+                    self.playInfos = [selected] + self.allPlayInfos.filter { $0.url != url }
+                    self.playPlugin.play(urlString: url)
                 }
                 self.linePlugin = linePlugin
                 onPluginReady?(danmu + [linePlugin])
 
-                if let info = await fetchDespInfo() {
+                let info = await fetchDespInfo()
+                try Task.checkCancellation()
+                if let info {
                     let subtitle = "\(room.ownerName)·\(info.parent_area_name) \(info.area_name)"
                     let desp = "\(info.description)\nTags:\(info.tags ?? "")"
                     let infoPlugin = BVideoInfoPlugin(title: info.title, subTitle: subtitle, desp: desp, pic: room.pic, viewPoints: nil)
@@ -69,14 +97,16 @@ class LivePlayerViewModel {
                     onPluginReady?([infoPlugin])
                 }
             } catch let err {
+                guard !Task.isCancelled else { return }
                 onError?(String(describing: err))
             }
         }
     }
 
     func playerDidFailToPlay() {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
+        retryTask?.cancel()
+        retryTask = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled else { return }
             do {
                 playInfos = Array(playInfos.dropFirst())
                 if playInfos.isEmpty {
@@ -85,13 +115,14 @@ class LivePlayerViewModel {
                         onError?("播放失败")
                         return
                     }
-                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    try await Task.sleep(nanoseconds: 1_000_000_000)
                     try await initPlayer()
                     return
                 } else {
-                    try await playFirstInfo()
+                    try playFirstInfo()
                 }
             } catch let err {
+                guard !Task.isCancelled else { return }
                 onError?(err.localizedDescription)
             }
         }
@@ -125,37 +156,34 @@ class LivePlayerViewModel {
 
     private func initPlayer() async throws {
         let playurl = try await WebRequest.requestLivePlayUrl(roomID: roomID)
+        try Task.checkCancellation()
         allPlayInfos = playurl.buildSortedCandidates()
-        Logger.debug("all info arry:\(allPlayInfos)")
         playInfos = allPlayInfos
-        await MainActor.run {
-            linePlugin?.updateCandidates(allPlayInfos)
-        }
-        try await playFirstInfo()
+        linePlugin?.updateCandidates(allPlayInfos)
+        try playFirstInfo()
     }
 
-    func playFirstInfo() async throws {
+    private func playFirstInfo() throws {
         if let info = playInfos.first {
-            Logger.debug("play => \(playInfos)")
-            await MainActor.run {
-                playPlugin.play(urlString: info.url)
-            }
+            playPlugin.play(urlString: info.url)
         } else {
             throw LiveError.noPlaybackUrl
         }
     }
 
-    @MainActor private func initDanmu() async -> [CommonPlayerPlugin] {
-        danMuProvider = LiveDanMuProvider(roomID: roomID, removeDup: Settings.enableDanmuRemoveDup)
-        let danmuPlugin = DanmuViewPlugin(provider: danMuProvider!)
+    private func initDanmu() async -> [CommonPlayerPlugin] {
+        let provider = LiveDanMuProvider(roomID: roomID, removeDup: Settings.enableDanmuRemoveDup)
+        danMuProvider = provider
+        let danmuPlugin = DanmuViewPlugin(provider: provider)
 
         // Retrieve only the history for the current broadcast session
         let sessionKey = liveTime.flatMap { $0.hasPrefix("0000") ? nil : $0 } ?? "unknown"
         let historyStore = LiveDanmuHistoryStore(roomID: roomID, sessionKey: sessionKey)
-        danMuProvider?.historyStore = historyStore
-        Task { await historyStore.loadRemoteHistory() }
+        provider.historyStore = historyStore
+        historyTask = Task { await historyStore.loadRemoteHistory() }
 
-        try? await danMuProvider?.start()
+        try? await provider.start()
+        guard !Task.isCancelled else { return [] }
         var plugins: [CommonPlayerPlugin] = [danmuPlugin, LiveDanmuHistoryPlugin(store: historyStore)]
         if Settings.danmuMask, Settings.vnMask {
             let plugin = MaskViewPugin(maskView: danmuPlugin.danMuView, maskProvider: VMaskProvider())
@@ -193,7 +221,7 @@ extension WebRequest {
     }
 
     static func requestLiveRoomInit(roomID: Int) async throws -> LiveRoomInit {
-        return try await request(url: EndPoint.liveRoomInfo, parameters: ["id": roomID])
+        return try await request(url: EndPoint.liveRoomInfo, parameters: ["room_id": roomID, "id": roomID])
     }
 
     static func requestLivePlayUrl(roomID: Int) async throws -> LivePlayUrlPayload {

@@ -15,8 +15,9 @@ extension Replys.Reply {
         }
         let attr = NSMutableAttributedString(string: content.message)
         for (tag, emote) in emote {
-            guard let url = URL(string: emote.url) else { continue }
-            let ranges = attr.string.ranges(of: tag).reversed()
+            guard !tag.isEmpty, let url = URL(string: emote.url) else { continue }
+            let text = attr.string
+            let ranges = text.ranges(of: tag).map { NSRange($0, in: text) }
             let descender: CGFloat
             if let label = displayView as? UILabel {
                 descender = label.font.descender
@@ -24,11 +25,11 @@ extension Replys.Reply {
                 descender = -5
             }
             let emoteSize = 36.0
-            for range in ranges {
+            for range in ranges.reversed() {
                 let textAttachment = NSTextAttachment()
                 let textAttachmentString = NSMutableAttributedString(attachment: textAttachment)
                 textAttachmentString.append(NSAttributedString(string: " ", attributes: [.font: UIFont.systemFont(ofSize: 10)]))
-                attr.replaceCharacters(in: NSRange(range, in: attr.string), with: textAttachmentString)
+                attr.replaceCharacters(in: range, with: textAttachmentString)
                 KF.url(url)
                     .resizing(referenceSize: CGSize(width: emoteSize, height: emoteSize))
                     .onSuccess { [weak textAttachment] res in

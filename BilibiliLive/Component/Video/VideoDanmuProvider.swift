@@ -40,7 +40,7 @@ class VideoDanmuProvider: DanmuProviderProtocol {
     // Playback time callbacks and asynchronous initial/segment requests can overlap.
     private let stateLock = NSRecursiveLock()
     private var videoGeneration = 0
-    private var cid: Int!
+    private var cid: Int?
     private let enableDanmuFilter: Bool
     private let enableDanmuRemoveDup: Bool
     let observerPlayerTime: Bool = true
@@ -93,29 +93,29 @@ class VideoDanmuProvider: DanmuProviderProtocol {
             danmuIdx = 0
             // Reserve before the loading task starts so early time callbacks do
             // not send a duplicate request for the initial segment.
-            segmentStatuses[getSegmentIdx(time: TimeInterval(startPos))] = UUID()
+            segmentStatuses[max(0, startPos) / segmentDuration + 1] = UUID()
         }
     }
 
     func loadInitialDanmu(startPos: Int) async {
         guard !Task.isCancelled else { return }
-        async let view: () = fetchDanmuView()
-        let idx = getSegmentIdx(time: TimeInterval(startPos))
-        let context = stateLock.withLock { (cid: cid!, id: segmentStatuses[idx]) }
+        let idx = max(0, startPos) / segmentDuration + 1
+        let context = stateLock.withLock { (cid: cid, id: segmentStatuses[idx], generation: videoGeneration) }
+        guard let cid = context.cid else { return }
+        async let view: () = fetchDanmuView(cid: cid, generation: context.generation)
         if let requestID = context.id {
-            let reply = await VideoDanmuProvider.fetchDanmuList(cid: context.cid, idx: idx)
+            let reply = await VideoDanmuProvider.fetchDanmuList(cid: cid, idx: idx)
             receiveDanmuList(reply, idx: idx, requestID: requestID)
         }
         await view
     }
 
-    func fetchDanmuView() async {
-        let context = stateLock.withLock { (cid: cid!, generation: videoGeneration) }
+    private func fetchDanmuView(cid: Int, generation: Int) async {
         var reply: DmWebViewReply
         do {
-            reply = try await WebRequest.requestDanmuWebView(cid: context.cid)
+            reply = try await WebRequest.requestDanmuWebView(cid: cid)
         } catch let err {
-            Logger.warn("[dm] cid:\(context.cid) requestDanmuWebView error: \(err)")
+            Logger.warn("[dm] cid:\(cid) requestDanmuWebView error: \(err)")
             return
         }
 
@@ -124,11 +124,11 @@ class VideoDanmuProvider: DanmuProviderProtocol {
             .map { Danmu(upDm: $0) }
         dms.sort { $0.time < $1.time }
         stateLock.withLock {
-            guard !Task.isCancelled, videoGeneration == context.generation else { return }
+            guard !Task.isCancelled, videoGeneration == generation else { return }
             upDanmus = dms
         }
 
-        Logger.debug("[dm] cid:\(context.cid) up danmu cnt: \(dms.count)")
+        Logger.debug("[dm] cid:\(cid) up danmu cnt: \(dms.count)")
     }
 
     private static func fetchDanmuList(cid: Int, idx: Int) async -> DmSegMobileReply? {
@@ -153,7 +153,7 @@ class VideoDanmuProvider: DanmuProviderProtocol {
         }
         guard let reply, !Task.isCancelled, stateLock.withLock({ segmentStatuses[idx] == requestID }) else { return }
         var dms = reply.elems
-            .filter { $0.mode <= 5 }
+            .filter { $0.mode <= 5 && $0.content.utf8.count <= 4096 }
 
         if enableDanmuRemoveDup {
             var set = Set<String>()
@@ -170,9 +170,9 @@ class VideoDanmuProvider: DanmuProviderProtocol {
             .map { Danmu(dm: $0) }
         models.sort { $0.time < $1.time }
         stateLock.withLock {
-            guard !Task.isCancelled, segmentStatuses[idx] == requestID else { return }
+            guard !Task.isCancelled, segmentStatuses[idx] == requestID, let cid else { return }
             segmentDanmus[idx] = models
-            Logger.debug("[dm] cid:\(cid!) sidx:\(idx) danmu cnt: \(dms.count)")
+            Logger.debug("[dm] cid:\(cid) sidx:\(idx) danmu cnt: \(dms.count)")
         }
     }
 

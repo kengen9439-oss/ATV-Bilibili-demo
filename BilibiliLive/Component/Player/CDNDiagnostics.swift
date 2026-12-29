@@ -6,6 +6,29 @@
 import Alamofire
 import Foundation
 
+extension DataRequest {
+    // Reject a full-file response before Alamofire starts buffering a movie.
+    // Some CDNs deliver valid 206s chunked, without a Content-Length header.
+    func validateMediaRange(_ requested: MediaByteRange, allowShorter: Bool = false) -> Self {
+        let queue = DispatchQueue.global(qos: .utility)
+        return onHTTPResponse(on: queue) { response, completion in
+            guard response.statusCode == 206,
+                  let header = response.value(forHTTPHeaderField: "Content-Range"),
+                  let parsed = MediaRangeParsing.parseContentRange(header),
+                  parsed.range.start == requested.start,
+                  parsed.range.end == requested.end || (allowShorter && parsed.range.end < requested.end),
+                  response.expectedContentLength < 0 || response.expectedContentLength == parsed.range.length
+            else {
+                completion(.cancel)
+                return
+            }
+            completion(.allow)
+        }.downloadProgress(queue: queue) { [weak self] progress in
+            if progress.completedUnitCount > requested.length { self?.cancel() }
+        }
+    }
+}
+
 /// 主动实测各 CDN 候选节点的吞吐。
 ///
 /// 用固定大小的 Range 请求实测各 CDN 候选吞吐。
@@ -133,6 +156,7 @@ enum CDNDiagnostics {
             return best
         }
 
+        guard !Task.isCancelled else { return nil }
         if let winner {
             let speedValue = winner.mbps ?? 0
             if speedValue >= minCacheableMbps {
@@ -161,16 +185,21 @@ enum CDNDiagnostics {
     private static func probeAll(urls: [String], bytes: Int, session: Session) async -> [ProbeResult] {
         var results = [ProbeResult]()
         for url in urls {
+            guard !Task.isCancelled else { break }
             results.append(await probe(url: url, bytes: bytes, session: session))
         }
         return results
     }
 
     private static func probe(url: String, bytes: Int, session: Session) async -> ProbeResult {
+        guard bytes > 0, let range = try? MediaByteRange(start: 0, end: Int64(bytes - 1)) else {
+            return ProbeResult(url: url, bytes: 0, transferTime: 0, setupTime: 0, error: "无效的分段范围")
+        }
         let response = await session.request(url, headers: [
             "Range": "bytes=0-\(bytes - 1)",
             "Referer": Keys.referer,
-        ]).serializingData().response
+            "Accept-Encoding": "identity",
+        ]).validateMediaRange(range, allowShorter: true).serializingData().response
 
         var setupTime: TimeInterval = 0
         var transferTime = response.metrics?.taskInterval.duration ?? 0
@@ -185,6 +214,11 @@ enum CDNDiagnostics {
 
         switch response.result {
         case let .success(data):
+            guard let header = response.response?.value(forHTTPHeaderField: "Content-Range"),
+                  let parsed = MediaRangeParsing.parseContentRange(header),
+                  parsed.range.length == Int64(data.count), data.count <= bytes else {
+                return ProbeResult(url: url, bytes: 0, transferTime: transferTime, setupTime: setupTime, error: "无效的分段响应")
+            }
             return ProbeResult(url: url, bytes: data.count,
                                transferTime: transferTime, setupTime: setupTime, error: nil)
         case let .failure(error):

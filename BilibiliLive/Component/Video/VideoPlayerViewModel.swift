@@ -46,13 +46,14 @@ class VideoPlayerViewModel {
     private let playContextCache: PlayContextCache?
     private let mediaWarmupManager: PlayerMediaWarmupManager?
     private let previewMuted: Bool
-    private let startTimeOverride: Int?
+    private var startTimeOverride: Int?
     private let startTimeOverrideContentIdentity: String
     private var videoDetail: VideoDetail?
     private var initialPlayerInfo: InitialPlayerInfo?
     private var cancellable = Set<AnyCancellable>()
     private var loadTask: Task<Void, Never>?
     private var danmuLoadTask: Task<Void, Never>?
+    private weak var activePlaylist: VideoPlayListPlugin?
     private var loadGeneration = 0
 
     init(playInfo: PlayInfo,
@@ -77,6 +78,11 @@ class VideoPlayerViewModel {
         playInfo
     }
 
+    deinit {
+        loadTask?.cancel()
+        danmuLoadTask?.cancel()
+    }
+
     func useInitialVideoDetail(_ detail: VideoDetail?) {
         guard loadTask == nil, detail?.View.aid == playInfo.aid else { return }
         videoDetail = detail
@@ -87,6 +93,8 @@ class VideoPlayerViewModel {
     }
 
     func cancelLoading() {
+        activePlaylist?.stopAdvancing()
+        cancellable.removeAll()
         danmuLoadTask?.cancel()
         danmuLoadTask = nil
         loadTask?.cancel()
@@ -95,6 +103,7 @@ class VideoPlayerViewModel {
     }
 
     private func startLoad(for requestedPlayInfo: PlayInfo) {
+        activePlaylist?.stopAdvancing()
         danmuLoadTask?.cancel()
         danmuLoadTask = nil
         loadTask?.cancel()
@@ -139,9 +148,9 @@ class VideoPlayerViewModel {
                                                danmuProvider: danmuProvider)
             guard !Task.isCancelled, loadGeneration == generation else { return }
             loadResult.send(.success(plugins))
-        } catch is CancellationError {
-            return
         } catch let err {
+            // A shared cache request can be evicted independently of this player.
+            // Only a cancelled or superseded player may silently drop the error.
             guard !Task.isCancelled, loadGeneration == generation else { return }
             loadResult.send(.failure(err.localizedDescription))
         }
@@ -172,12 +181,17 @@ class VideoPlayerViewModel {
     }
 
     private func fetchVideoData(for playInfo: PlayInfo) async throws -> PlayerDetailData {
-        assert(playInfo.isCidVaild)
+        guard let cid = playInfo.cid, cid > 0 else {
+            throw ValidationError.argumentInvalid(message: "未找到可播放的分集")
+        }
         let existingVideoDetail = videoDetail?.View.aid == playInfo.aid ? videoDetail : nil
+        let initialInfo = takeInitialPlayerInfo(for: playInfo)
         if let playContextCache {
             do {
                 let cached = try await playContextCache.context(for: playInfo, mode: playContextMode)
+                try Task.checkCancellation()
                 let resolvedDetail = existingVideoDetail ?? cached.detail
+                let playerInfo = cached.playerInfo ?? (cached.cid == cid && playMode != .preview ? initialInfo : nil)
 
                 var detail = PlayerDetailData(aid: playInfo.aid,
                                               cid: cached.cid,
@@ -186,11 +200,11 @@ class VideoPlayerViewModel {
                                               subType: playInfo.subType,
                                               detail: resolvedDetail,
                                               clips: playInfo.isBangumi ? cached.videoPlayURLInfo.clip_info_list : nil,
-                                              playerInfo: cached.playerInfo,
+                                              playerInfo: playerInfo,
                                               videoPlayURLInfo: cached.videoPlayURLInfo)
 
-                let lastPlayCid = playInfo.lastPlayCid ?? cached.playerInfo?.last_play_cid ?? 0
-                let playTimeInSecond = playInfo.playTimeInSecond ?? cached.playerInfo?.playTimeInSecond ?? 0
+                let lastPlayCid = playInfo.lastPlayCid ?? playerInfo?.last_play_cid ?? 0
+                let playTimeInSecond = playInfo.playTimeInSecond ?? playerInfo?.playTimeInSecond ?? 0
                 detail.playerStartPos = resolvedPlayerStartPos(cid: cached.cid,
                                                                duration: cached.videoPlayURLInfo.dash.duration,
                                                                lastPlayCid: lastPlayCid,
@@ -211,10 +225,8 @@ class VideoPlayerViewModel {
         }
 
         let aid = playInfo.aid
-        let cid = playInfo.cid!
-        var info = takeInitialPlayerInfo(for: playInfo)
         async let detailReq = fetchVideoDetail(aid: aid, existing: existingVideoDetail)
-        async let playerInfoReq = fetchPlayerInfo(aid: aid, cid: cid, existing: info)
+        async let playerInfoReq = fetchPlayerInfo(aid: aid, cid: cid, existing: initialInfo)
         let playData: VideoPlayURLInfo
         do {
             if playInfo.isBangumi {
@@ -245,7 +257,7 @@ class VideoPlayerViewModel {
         }
 
         try Task.checkCancellation()
-        info = await playerInfoReq
+        let info = await playerInfoReq
 
         var detail = PlayerDetailData(aid: aid, cid: cid, epid: playInfo.epid,
                                       seasonId: playInfo.seasonId, subType: playInfo.subType,
@@ -260,6 +272,7 @@ class VideoPlayerViewModel {
     }
 
     private func updatePlayInfo(_ newPlayInfo: PlayInfo) {
+        if playInfo.sequenceKey != newPlayInfo.sequenceKey { startTimeOverride = nil }
         playInfo = newPlayInfo
         onPlayInfoChanged?(newPlayInfo)
         startLoad(for: newPlayInfo)
@@ -271,7 +284,7 @@ class VideoPlayerViewModel {
                                         playTimeInSecond: Int,
                                         playInfo: PlayInfo) -> Int?
     {
-        if let startTimeOverride,
+        if let startTimeOverride, startTimeOverride >= 0, duration > startTimeOverride,
            startTimeOverrideContentIdentity == playInfo.contentIdentity,
            duration - startTimeOverride > 5
         {
@@ -283,12 +296,19 @@ class VideoPlayerViewModel {
                                                                     duration: duration)
     }
 
+    func didStartPlayback() {
+        // The preview position only applies to the first successful handoff.
+        startTimeOverride = nil
+    }
+
     func retryCurrent() {
         load()
     }
 
     func playNextFromSequence() async -> Bool {
-        guard let next = await sequenceProvider?.moveNext(), !Task.isCancelled else { return false }
+        let generation = loadGeneration
+        guard let next = await sequenceProvider?.moveNext(), !Task.isCancelled,
+              loadGeneration == generation, sequenceProvider?.current() == next else { return false }
         updatePlayInfo(next)
         return true
     }
@@ -339,8 +359,10 @@ class VideoPlayerViewModel {
                                           mediaWarmupManager: playMode != .preview ? mediaWarmupManager : nil,
                                           preferredForwardBufferDuration: playMode == .preview ? 2.5 : 8,
                                           enableIFrameThumbnails: playMode != .preview && Settings.scrubThumbnailEnabled)
+        let generation = loadGeneration
         playplugin.onLoadFailure = { [weak self] message in
-            self?.loadResult.send(.failure(message))
+            guard let self, self.loadGeneration == generation else { return }
+            self.loadResult.send(.failure(message))
         }
 
         if playMode == .preview {
@@ -362,13 +384,14 @@ class VideoPlayerViewModel {
                                            fallbackPlayInfo: playInfo,
                                            ownerMid: data.detail?.View.owner.mid,
                                            ownerName: data.detail?.View.owner.name)
+        activePlaylist = playlist
         playlist.onPlayEnd = { [weak self] in
-            guard self?.playMode == .regular else { return }
+            guard self?.playMode == .regular, self?.loadGeneration == generation else { return }
             self?.onExit?()
         }
         playlist.onPlayNextWithInfo = {
             [weak self] info in
-            guard let self else { return }
+            guard let self, self.loadGeneration == generation else { return }
             updatePlayInfo(info)
         }
         playlist.onShowCurrentDetail = { [weak self] info in
@@ -386,7 +409,8 @@ class VideoPlayerViewModel {
                                                      currentPlayInfo: playInfo,
                                                      sequenceProvider: sequenceProvider)
             infoTabs.onSelectDiscovery = { [weak self] info in
-                self?.playTemporaryOverride(info)
+                guard let self, self.loadGeneration == generation else { return }
+                self.playTemporaryOverride(info)
             }
             infoTabs.onOpenUpSpace = { [weak self] mid in
                 self?.onOpenUpSpace?(mid)
@@ -473,19 +497,20 @@ class VideoPlayerViewModel {
 extension VideoPlayerViewModel {
     private func fetchAreaLimitPcgVideoData(for playInfo: PlayInfo) async throws -> VideoPlayURLInfo? {
         guard Settings.areaLimitUnlock else { return nil }
-        guard let epid = playInfo.epid, epid > 0 else { return nil }
+        guard let epid = playInfo.epid, epid > 0, let cid = playInfo.cid, cid > 0 else { return nil }
 
         let season = try await WebRequest.requestBangumiSeasonView(epid: epid)
         let checkTitle = season.title.contains("僅") ? season.title : season.series_title
         let checkAreaList = parseAreaByTitle(title: checkTitle)
         guard !checkAreaList.isEmpty else { return nil }
 
-        let playData = try await requestAreaLimitPcgPlayUrl(epid: epid, cid: playInfo.cid!, areaList: checkAreaList)
+        let playData = try await requestAreaLimitPcgPlayUrl(epid: epid, cid: cid, areaList: checkAreaList)
         return playData
     }
 
     private func requestAreaLimitPcgPlayUrl(epid: Int, cid: Int, areaList: [String]) async throws -> VideoPlayURLInfo? {
         for area in areaList {
+            try Task.checkCancellation()
             do {
                 return try await WebRequest.requestAreaLimitPcgPlayUrl(epid: epid,
                                                                        cid: cid,
@@ -494,8 +519,6 @@ extension VideoPlayerViewModel {
             } catch let err {
                 if area == areaList.last {
                     throw err
-                } else {
-                    print(err)
                 }
             }
         }

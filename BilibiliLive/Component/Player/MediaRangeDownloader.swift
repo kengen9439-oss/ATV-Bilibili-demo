@@ -147,10 +147,11 @@ final class MediaBytePipe: @unchecked Sendable {
     /// 异步写入。满时挂起直到消费者读取腾出空间；关闭/失败/取消时抛出。
     func write(_ data: Data) async throws {
         guard !data.isEmpty else { return }
-        var offset = 0
-        while offset < data.count {
+        var offset = data.startIndex
+        let chunkSize = min(capacityBytes, 256 * 1024)
+        while offset < data.endIndex {
             try Task.checkCancellation()
-            let chunkEnd = min(data.count, offset + 256 * 1024)
+            let chunkEnd = offset + min(data.endIndex - offset, chunkSize)
             let chunk = data[offset..<chunkEnd]
             try await writeChunk(Data(chunk))
             offset = chunkEnd
@@ -159,10 +160,12 @@ final class MediaBytePipe: @unchecked Sendable {
 
     private func writeChunk(_ chunk: Data) async throws {
         if try tryAppend(chunk) { return }
+        let started = ProcessInfo.processInfo.systemUptime
         // 慢路径：等待空间（挂起，不阻塞线程），用轮询+短等待避免复杂延续队列
         while true {
             try Task.checkCancellation()
             if try tryAppend(chunk) { return }
+            guard ProcessInfo.processInfo.systemUptime - started < 30 else { throw PipeError.readTimeout }
             // 短暂让出，等待消费者读取
             try await Task.sleep(nanoseconds: 5_000_000) // 5ms
         }
@@ -190,6 +193,7 @@ final class MediaBytePipe: @unchecked Sendable {
     /// 同步读取（供 Swifter writer 在后台队列调用，可阻塞该队列线程）。
     /// 返回 nil 表示 EOF（生产者已 close 且缓冲排空）。
     func readSync(maxLength: Int, timeout: TimeInterval = 30) throws -> Data? {
+        guard maxLength > 0 else { throw MediaRangeError.invalidRange }
         let deadline = Date().addingTimeInterval(timeout)
         condition.lock()
         defer { condition.unlock() }
@@ -324,6 +328,9 @@ actor MediaRangeDownloader {
 
     /// 一次性获取（供测试与小请求复用）。内部复用流式链路收集，避免两套校验。
     func fetch(range: MediaByteRange) async throws -> Data {
+        guard range.length <= singleRequestMemoryCap else {
+            throw MediaRangeError.unsatisfiable(total: knownTotalLength)
+        }
         let pipe = MediaBytePipe(capacityBytes: Int(min(maxBufferedBytes, max(range.length * 2, 256 * 1024))))
         let streamTask = Task {
             await stream(range: range, to: pipe)
@@ -335,9 +342,14 @@ actor MediaRangeDownloader {
                 try Task.checkCancellation()
                 let chunk: Data?
                 do {
-                    chunk = try await Task.detached(priority: .utility) {
-                        try pipe.readSync(maxLength: 256 * 1024, timeout: 30)
-                    }.value
+                    chunk = try await withTaskCancellationHandler {
+                        try await Task.detached(priority: .utility) {
+                            try pipe.readSync(maxLength: 256 * 1024, timeout: 30)
+                        }.value
+                    } onCancel: {
+                        streamTask.cancel()
+                        pipe.fail(CancellationError())
+                    }
                 } catch {
                     streamTask.cancel()
                     throw error
@@ -408,7 +420,7 @@ actor MediaRangeDownloader {
     // MARK: 切分
 
     func split(range: MediaByteRange) -> [MediaByteRange] {
-        if range.length <= subrangeMinBytes {
+        if range.length <= subrangeMinBytes || range.length > singleRequestMemoryCap {
             return [range]
         }
         var result = [MediaByteRange]()
@@ -416,7 +428,7 @@ actor MediaRangeDownloader {
         // 目标 512KiB，大请求分块，小请求不强拆
         let chunk: Int64 = min(max(subrangeTargetBytes, range.length / Int64(maxConcurrentPerMedia)), subrangeMaxBytes)
         while cursor <= range.end {
-            let end = min(cursor + chunk - 1, range.end)
+            let end = cursor + min(range.end - cursor, chunk - 1)
             // 避免产生过小的尾块：剩余不足 min 则并入当前块
             let remaining = range.end - end
             if remaining > 0, remaining < subrangeMinBytes {
@@ -428,6 +440,7 @@ actor MediaRangeDownloader {
             if let piece = try? MediaByteRange(start: cursor, end: end) {
                 result.append(piece)
             }
+            if end == range.end { break }
             cursor = end + 1
         }
         return result.isEmpty ? [range] : result
@@ -688,10 +701,11 @@ actor MediaRangeDownloader {
                         }
                     } else {
                         // 落选者在宽限内完成：必须来自另一 lane，与胜者逐字节比较
+                        guard let winnerHost, let winnerData else { throw MediaRangeError.truncated }
                         if lane == winnerLane {
                             group.cancelAll()
-                            try await ensureHostVerified(winnerHost!, hosts: hosts)
-                            return winnerData!
+                            try await ensureHostVerified(winnerHost, hosts: hosts)
+                            return winnerData
                         }
                         if data != winnerData {
                             isolateHosts(hosts, reason: "overlap-mismatch")
@@ -699,15 +713,15 @@ actor MediaRangeDownloader {
                         }
                         addExtra(Int64(data.count))
                         group.cancelAll()
-                        try await ensureHostVerified(winnerHost!, hosts: hosts)
-                        return winnerData!
+                        try await ensureHostVerified(winnerHost, hosts: hosts)
+                        return winnerData
                     }
                 case let .failed(lane):
-                    if winnerData != nil {
+                    if let winnerData, let winnerHost {
                         // 胜者已定，落选者失败可忽略
                         group.cancelAll()
-                        try await ensureHostVerified(winnerHost!, hosts: hosts)
-                        return winnerData!
+                        try await ensureHostVerified(winnerHost, hosts: hosts)
+                        return winnerData
                     }
                     if lane == .primary {
                         primaryFailed = true
@@ -930,8 +944,8 @@ actor MediaRangeDownloader {
     }
 
     private func alternateHosts(excludingFirstOf hosts: [String]) -> [String] {
-        guard hosts.count > 1 else { return hosts }
-        return Array(hosts.dropFirst()) + [hosts.first!]
+        guard hosts.count > 1, let first = hosts.first else { return hosts }
+        return Array(hosts.dropFirst()) + [first]
     }
 
     private func isolateHosts(_ hosts: [String], reason: String) {
@@ -955,6 +969,10 @@ actor MediaRangeDownloader {
 
     private func fetchAttempt(subrange: MediaByteRange, urlString: String, host: String) async throws -> Data {
         try Task.checkCancellation()
+        guard let url = URL(string: urlString), url.host != nil,
+              let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http"
+        else { throw URLError(.badURL) }
+        guard subrange.length <= singleRequestMemoryCap else { throw MediaRangeError.invalidRange }
         // 全局预算：许可 token 一一绑定，defer 恰好释放一次。
         // 有界等待超时直接抛 budgetExhausted，绝不无许可发送。
         let permit: BudgetPermit
@@ -974,7 +992,7 @@ actor MediaRangeDownloader {
         }
 
         let session = ensureSession()
-        var request = URLRequest(url: URL(string: urlString)!)
+        var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.setValue("bytes=\(subrange.start)-\(subrange.end)", forHTTPHeaderField: "Range")
         request.setValue(referer, forHTTPHeaderField: "Referer")

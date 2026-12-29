@@ -24,10 +24,9 @@ extension WebRequest {
                 request = try URLEncoding.queryString.encode(request, with: parameters)
                 if let query = request.url?.query(percentEncoded: true) {
                     biliWbiSign(param: query) { res in
-                        if let res {
-                            let urlString = urlObj.absoluteString + "?" + res
-                            onComplete(urlString)
-                            return
+                        if let res, var components = URLComponents(url: urlObj, resolvingAgainstBaseURL: false) {
+                            components.percentEncodedQuery = res
+                            onComplete(components.string)
                         } else {
                             onComplete(nil)
                         }
@@ -43,19 +42,7 @@ extension WebRequest {
 
     // https://github.com/SocialSisterYi/bilibili-API-collect/blob/master/docs/misc/sign/wbi.md#Swift
     private static func biliWbiSign(param: String, completion: @escaping (String?) -> Void) {
-        // WebId Cache
-        class WebIdCache {
-            var webId: String?
-
-            static let shared = WebIdCache()
-        }
-
-        func getWebId(needRefresh: Bool = false, completion: @escaping (String?) -> Void) {
-            if let cached = WebIdCache.shared.webId, !needRefresh {
-                completion(cached)
-                return
-            }
-
+        func getWebId(completion: @escaping (String?) -> Void) {
             // Generate random visit_id (16 char lowercase hex string)
             let visitId = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16).lowercased()
             let urlString = "https://live.bilibili.com/p/eden/area-tags?parentAreaId=2&areaId=0&visit_id=\(visitId)"
@@ -65,21 +52,13 @@ extension WebRequest {
                 return
             }
 
-            var request = URLRequest(url: url)
+            var request = URLRequest(url: url, timeoutInterval: 10)
             request.setValue(Keys.userAgent, forHTTPHeaderField: "User-Agent")
             request.setValue(Keys.liveReferer, forHTTPHeaderField: "Referer")
 
-            if let cookies = HTTPCookieStorage.shared.cookies(for: url) {
-                let cookieHeaders = HTTPCookie.requestHeaderFields(with: cookies)
-                for (key, value) in cookieHeaders {
-                    request.setValue(value, forHTTPHeaderField: key)
-                }
-            }
-
-            let task = URLSession.shared.dataTask(with: request) { data, response, error in
-                guard let data = data,
-                      let html = String(data: data, encoding: .utf8),
-                      error == nil
+            RequestSessions.authenticated.request(request).responseData(queue: .global(qos: .userInitiated)) { response in
+                guard let data = try? response.result.get(),
+                      let html = String(data: data, encoding: .utf8)
                 else {
                     completion(nil)
                     return
@@ -92,7 +71,6 @@ extension WebRequest {
                        let range = Range(match.range(at: 1), in: html)
                     {
                         let accessId = String(html[range])
-                        WebIdCache.shared.webId = accessId
                         completion(accessId)
                         return
                     }
@@ -100,7 +78,6 @@ extension WebRequest {
 
                 completion(nil)
             }
-            task.resume()
         }
 
         func getMixinKey(orig: String) -> String {
@@ -110,48 +87,17 @@ extension WebRequest {
                 61, 26, 17, 0, 1, 60, 51, 30, 4, 22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11,
                 36, 20, 34, 44, 52,
             ]
-            return String(mixinKeyEncTab.map { orig[orig.index(orig.startIndex, offsetBy: $0)] }.prefix(32))
+            let bytes = Array(orig.utf8)
+            return String(decoding: mixinKeyEncTab.prefix(32).map { bytes[$0] }, as: UTF8.self)
         }
 
-        func encWbi(params: [String: Any], imgKey: String, subKey: String) -> [String: Any] {
-            var params = params
-            let mixinKey = getMixinKey(orig: imgKey + subKey)
-            let currTime = Int(Date().timeIntervalSince1970)
-            params["wts"] = currTime
-
-            // Keep parameters as sorted array for query generation
-            let sortedParams = params.sorted { $0.key < $1.key }
-
-            // Generate query string directly from sorted array
-            let query = sortedParams
-                .map { key, value in
-                    let filteredValue = String(describing: value).filter { !"!'()*".contains($0) }
-                    return "\(key)=\(filteredValue)"
-                }
-                .joined(separator: "&")
-
-            let wbiSign = calculateMD5(string: query + mixinKey)
-            params["w_rid"] = wbiSign
-            return params
-        }
-
-        func getWbiKeys(completion: @escaping (Result<(imgKey: String, subKey: String, refresh: Bool), Error>) -> Void) {
-            if let imgKey = WbiKeysCache.shared.imgKey,
-               let subKey = WbiKeysCache.shared.subKey,
-               let lastUpdate = WbiKeysCache.shared.lastUpdate,
-               Date().timeIntervalSince(lastUpdate) < 60 * 60 * 2,
-               Calendar.current.isDate(Date(), inSameDayAs: lastUpdate)
-            {
-                completion(.success((imgKey, subKey, false)))
-                return
-            }
-
+        func getWbiKeys(completion: @escaping (WbiKeysCache.Entry?) -> Void) {
             let headers: HTTPHeaders = [
                 "User-Agent": Keys.userAgent,
                 "Referer": Keys.referer,
             ]
 
-            AF.request("https://api.bilibili.com/x/web-interface/nav", headers: headers).responseData { response in
+            RequestSessions.authenticated.request("https://api.bilibili.com/x/web-interface/nav", headers: headers).responseData { response in
                 switch response.result {
                 case let .success(value):
                     let json = JSON(value)
@@ -159,84 +105,107 @@ extension WebRequest {
                     let subURL = json["data"]["wbi_img"]["sub_url"].string ?? ""
                     let imgKey = imgURL.components(separatedBy: "/").last?.components(separatedBy: ".").first ?? ""
                     let subKey = subURL.components(separatedBy: "/").last?.components(separatedBy: ".").first ?? ""
-                    WbiKeysCache.shared.imgKey = imgKey
-                    WbiKeysCache.shared.subKey = subKey
-                    WbiKeysCache.shared.lastUpdate = Date()
-                    completion(.success((imgKey, subKey, true)))
-                case let .failure(error):
-                    completion(.failure(error))
+                    guard imgKey.utf8.count == 32, subKey.utf8.count == 32,
+                          (imgKey + subKey).allSatisfy({ $0.isHexDigit }) else {
+                        completion(nil)
+                        return
+                    }
+                    let mixin = getMixinKey(orig: imgKey + subKey)
+                    getWebId { webId in
+                        completion(WbiKeysCache.Entry(mixin: mixin, webId: webId))
+                    }
+                case .failure:
+                    completion(nil)
                 }
             }
         }
 
         func calculateMD5(string: String) -> String {
-            let messageData = string.data(using: .utf8)!
+            let messageData = Data(string.utf8)
             let digestData = Insecure.MD5.hash(data: messageData)
             let digestHex = String(digestData.map { String(format: "%02hhx", $0) }.joined().prefix(32))
             return digestHex
         }
 
-        getWbiKeys { result in
-            switch result {
-            case let .success(keys):
-                getWebId(needRefresh: keys.refresh) { webId in
-                    let spdParam = param.components(separatedBy: "&")
-                    var spdDicParam = [String: String]()
-                    for pair in spdParam {
-                        let components = pair.components(separatedBy: "=")
-                        if components.count == 2 {
-                            // URL decode the parameter value
-                            let decodedValue = components[1].removingPercentEncoding ?? components[1]
-                            spdDicParam[components[0]] = decodedValue
-                        }
-                    }
-
-                    // Add w_webid parameter
-                    if let webId = webId {
-                        spdDicParam["w_webid"] = webId
-                    }
-
-                    let signedParams = encWbi(params: spdDicParam, imgKey: keys.imgKey, subKey: keys.subKey)
-
-                    // Correct parameter ordering (reference: bilibili-plus)
-                    let wbiKeys = ["w_webid", "w_rid", "wts"]
-                    var orderedParams = signedParams
-                        .filter { !wbiKeys.contains($0.key) }
-                        .sorted { $0.key < $1.key }
-                        .map { "\($0.key)=\($0.value)" }
-
-                    // Append WBI parameters in fixed order
-                    for key in wbiKeys {
-                        if let value = signedParams[key] {
-                            orderedParams.append("\(key)=\(value)")
-                        }
-                    }
-
-                    let query = orderedParams.joined(separator: "&")
-                    completion(query)
-                }
-            case let .failure(error):
-                print("Error getting keys: \(error)")
+        WbiKeysCache.shared.resolve(fetch: getWbiKeys) { keys in
+            guard let keys else {
                 completion(nil)
+                return
             }
+            // Sign and transmit the same escaped bytes, including &, + and # in search text.
+            var values = [String: String]()
+            for pair in param.split(separator: "&") {
+                let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                guard parts.count == 2 else { continue }
+                let raw = String(parts[1])
+                values[String(parts[0])] = raw.removingPercentEncoding ?? raw
+            }
+            values["w_webid"] = keys.webId
+            values["w_rid"] = nil
+            values["wts"] = String(Int(Date().timeIntervalSince1970))
+            let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+            let pairs = values.sorted { $0.key < $1.key }.map { key, value -> String in
+                let filtered = value.filter { !"!'()*".contains($0) }
+                return "\(key)=\(filtered.addingPercentEncoding(withAllowedCharacters: allowed) ?? "")"
+            }
+            let digest = calculateMD5(string: pairs.joined(separator: "&") + keys.mixin)
+            var ordered = pairs.filter { !$0.hasPrefix("w_webid=") && !$0.hasPrefix("wts=") }
+            ordered.append(contentsOf: pairs.filter { $0.hasPrefix("w_webid=") })
+            ordered.append("w_rid=\(digest)")
+            ordered.append(contentsOf: pairs.filter { $0.hasPrefix("wts=") })
+            completion(ordered.joined(separator: "&"))
         }
     }
 
     // MARK: - WbiKeys Cache
 
-    class WbiKeysCache {
-        var imgKey: String?
-        var subKey: String?
-        var lastUpdate: Date?
-
+    final class WbiKeysCache {
+        struct Entry {
+            let mixin: String
+            let webId: String?
+            let date = Date()
+        }
         static let shared = WbiKeysCache()
+        private let lock = NSLock()
+        private var entry: Entry?
+        private var pending = [(Entry?) -> Void]()
+        private var generation = 0
 
-        private init() {}
+        func resolve(fetch: (@escaping (Entry?) -> Void) -> Void, completion: @escaping (Entry?) -> Void) {
+            lock.lock()
+            if let entry, Date().timeIntervalSince(entry.date) < (entry.webId == nil ? 60 : 7200),
+               Calendar.current.isDateInToday(entry.date) {
+                lock.unlock()
+                completion(entry)
+                return
+            }
+            pending.append(completion)
+            let shouldFetch = pending.count == 1
+            let current = generation
+            lock.unlock()
+            guard shouldFetch else { return }
+            fetch { result in
+                self.lock.lock()
+                guard current == self.generation else {
+                    self.lock.unlock()
+                    return
+                }
+                self.entry = result
+                let callbacks = self.pending
+                self.pending.removeAll()
+                self.lock.unlock()
+                callbacks.forEach { $0(result) }
+            }
+        }
 
         func clear() {
-            imgKey = nil
-            subKey = nil
-            lastUpdate = nil
+            lock.lock()
+            generation &+= 1
+            entry = nil
+            let callbacks = pending
+            pending.removeAll()
+            lock.unlock()
+            callbacks.forEach { $0(nil) }
         }
     }
 }

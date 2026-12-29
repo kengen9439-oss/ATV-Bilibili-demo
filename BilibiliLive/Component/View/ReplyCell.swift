@@ -22,12 +22,23 @@ class ReplyCell: UICollectionViewCell {
         contenLabel.textAlignment = .left
     }
 
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        avatarImageView.kf.cancelDownloadTask()
+        avatarImageView.image = nil
+        userNameLabel.text = nil
+        contenLabel.attributedText = nil
+        contenLabel.text = nil
+    }
+
     func config(replay: Replys.Reply) {
+        avatarImageView.kf.cancelDownloadTask()
+        let processor = DownsamplingImageProcessor(size: CGSize(width: 80, height: 80))
+            |> RoundCornerImageProcessor(radius: .widthFraction(0.5))
         avatarImageView.kf.setImage(
             with: URL(string: replay.member.avatar),
             options: [
-                .processor(DownsamplingImageProcessor(size: CGSize(width: 80, height: 80))),
-                .processor(RoundCornerImageProcessor(radius: .widthFraction(0.5))),
+                .processor(processor),
                 .cacheSerializer(FormatIndicatedCacheSerializer.png),
             ]
         )

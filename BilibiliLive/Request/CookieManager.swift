@@ -47,21 +47,24 @@ struct StoredCookie: Codable, Equatable {
 class CookieHandler {
     static let shared: CookieHandler = .init()
 
-    let cookieStorage = HTTPCookieStorage.shared
+    private let cookieStorage = HTTPCookieStorage.shared
+    private let lock = NSLock()
 
     func getCookie(forURL url: String) -> [HTTPCookie] {
-        let computedUrl = URL(string: url)
-        let cookies = cookieStorage.cookies(for: computedUrl!) ?? []
-        return cookies
+        guard let computedURL = URL(string: url), computedURL.host != nil else { return [] }
+        lock.lock()
+        defer { lock.unlock() }
+        return cookieStorage.cookies(for: computedURL) ?? []
     }
 
     func currentStoredCookies() -> [StoredCookie] {
-        cookieStorage.cookies?.map(StoredCookie.init) ?? []
+        lock.lock()
+        defer { lock.unlock() }
+        return cookieStorage.cookies?.map(StoredCookie.init) ?? []
     }
 
     func replaceCookies(with cookies: [StoredCookie]) {
-        removeCookie()
-        cookies.compactMap { $0.makeHTTPCookie() }.forEach { cookieStorage.setCookie($0) }
+        saveCookie(list: cookies.compactMap { $0.makeHTTPCookie() }, syncWithAccount: false)
     }
 
     func backupCookies() {
@@ -69,17 +72,27 @@ class CookieHandler {
     }
 
     func removeCookie() {
-        for cookie in cookieStorage.cookies ?? [] {
-            cookieStorage.deleteCookie(cookie)
-        }
+        saveCookie(list: [], syncWithAccount: false)
     }
 
     func saveCookie(list: [HTTPCookie], syncWithAccount: Bool = true) {
-        removeCookie()
-        list.forEach({ cookieStorage.setCookie($0) })
+        lock.lock()
+        for cookie in cookieStorage.cookies ?? [] {
+            cookieStorage.deleteCookie(cookie)
+        }
+        list.forEach { cookieStorage.setCookie($0) }
+        lock.unlock()
+        WebRequest.WbiKeysCache.shared.clear()
         if syncWithAccount {
             backupCookies()
         }
+    }
+
+    func mergeCookies(_ cookies: [HTTPCookie]) -> [HTTPCookie] {
+        lock.lock()
+        defer { lock.unlock() }
+        cookies.forEach { cookieStorage.setCookie($0) }
+        return cookieStorage.cookies ?? []
     }
 
     func csrf() -> String? {

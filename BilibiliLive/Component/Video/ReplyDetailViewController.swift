@@ -4,6 +4,7 @@
 
 import Alamofire
 import Kingfisher
+import SnapKit
 import UIKit
 
 class ReplyDetailViewController: UIViewController {
@@ -16,6 +17,11 @@ class ReplyDetailViewController: UIViewController {
     private var buttonStackView: UIStackView!
 
     private let reply: Replys.Reply
+    private var linkTasks = [Task<Void, Never>]()
+
+    deinit {
+        linkTasks.forEach { $0.cancel() }
+    }
 
     init(reply: Replys.Reply) {
         self.reply = reply
@@ -41,7 +47,9 @@ class ReplyDetailViewController: UIViewController {
 
         reply.content.pictures?.compactMap { URL(string: $0.img_src) }.forEach { url in
             let imageView = UIImageView()
-            imageView.kf.setImage(with: url)
+            imageView.kf.setImage(with: url, options: [
+                .processor(DownsamplingImageProcessor(size: CGSize(width: 1920, height: 500))),
+            ])
             imageView.contentMode = .scaleAspectFit
             imageView.snp.makeConstraints { make in
                 make.height.lessThanOrEqualTo(500)
@@ -50,23 +58,26 @@ class ReplyDetailViewController: UIViewController {
         }
 
         reply.content.jump_url?.forEach { url, jump in
-            Task {
-                guard let bvId = await ReplyUrlBVParser.parser(url: url) else { return }
+            let task = Task { [weak self] in
+                guard let bvId = await ReplyUrlBVParser.parser(url: url), !Task.isCancelled,
+                      let self, !self.isBeingDismissed else { return }
                 let button = BLCustomTextButton()
                 button.title = jump.title
                 button.onPrimaryAction = { [weak self] _ in
                     self?.jumpLink(bvid: bvId)
                 }
-                buttonStackView.addArrangedSubview(button)
+                self.buttonStackView.addArrangedSubview(button)
             }
+            linkTasks.append(task)
         }
     }
 
     // MARK: - Private
 
     private func jumpLink(bvid: String) {
-        let aid = BvidConvertor.bv2av(bvid: bvid)
-        let detailVC = VideoDetailViewController.create(aid: Int(aid), cid: nil)
+        guard presentedViewController == nil, !isBeingDismissed,
+              let aid = Int(exactly: BvidConvertor.bv2av(bvid: bvid)), aid > 0 else { return }
+        let detailVC = VideoDetailViewController.create(aid: aid, cid: nil)
         detailVC.present(from: self)
     }
 
@@ -191,45 +202,40 @@ extension ReplyDetailViewController: UICollectionViewDataSource, UICollectionVie
             fatalError("cell not found")
         }
 
-        guard let reply = reply.replies?[indexPath.row] else {
-            fatalError("reply not found")
+        if let replies = reply.replies, replies.indices.contains(indexPath.item) {
+            cell.config(replay: replies[indexPath.item])
         }
-
-        cell.config(replay: reply)
 
         return cell
     }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        guard let reply = reply.replies?[indexPath.item] else { return }
-        let detail = ReplyDetailViewController(reply: reply)
+        guard presentedViewController == nil, !isBeingDismissed,
+              let replies = reply.replies, replies.indices.contains(indexPath.item) else { return }
+        let detail = ReplyDetailViewController(reply: replies[indexPath.item])
         present(detail, animated: true)
     }
 }
 
 enum ReplyUrlBVParser {
     static func parser(url: String) async -> String? {
-        if url.hasPrefix("BV"), url.count == 12 {
-            return url
-        }
-
-        if url.hasPrefix("https://www.bilibili.com/video/") {
-            guard let urlComponents = URLComponents(string: url)
-            else { return nil }
-            let path = urlComponents.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            if let bvid = path.split(separator: "/").filter({ !$0.isEmpty }).last {
-                return await parser(url: String(bvid))
-            }
-            return nil
-        }
-
-        // need to get 302 for real url
+        guard !Task.isCancelled else { return nil }
+        var target = url
         if url.hasPrefix("https://b23.tv/") {
-            if let realUrl = await AF.request(url, method: .head).serializingData().response.response?.url {
-                return await parser(url: realUrl.absoluteString)
-            }
+            // URLSession already follows redirects. Failed short links may
+            // return their original URL, which must never start another HEAD.
+            let response = await AF.request(url, method: .head).serializingData().response
+            guard !Task.isCancelled, let finalURL = response.response?.url else { return nil }
+            target = finalURL.absoluteString
         }
 
-        return nil
+        if target.hasPrefix("https://www.bilibili.com/video/") {
+            guard let path = URLComponents(string: target)?.path,
+                  let bvid = path.split(separator: "/").last else { return nil }
+            target = String(bvid)
+        }
+        guard target.hasPrefix("BV"), target.utf8.count == 12,
+              BvidConvertor.bv2av(bvid: target) > 0 else { return nil }
+        return target
     }
 }

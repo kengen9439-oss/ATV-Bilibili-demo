@@ -5,13 +5,12 @@
 //  Created by Etan Chen on 2021/4/5.
 //
 
-import Alamofire
 import SnapKit
-import SwiftyJSON
 import UIKit
 
 class ToViewViewController: StandardVideoCollectionViewController<ToViewData> {
     private var isClearingWatched = false
+    private var deleting = Set<Int>()
 
     override func setupCollectionView() {
         super.setupCollectionView()
@@ -25,14 +24,14 @@ class ToViewViewController: StandardVideoCollectionViewController<ToViewData> {
             }
         }
         collectionVC.didSelect = { [weak self] record in
-            guard let self,
+            guard let self, self.presentedViewController == nil,
                   let record = record as? ToViewData
             else { return }
             goDetail(with: record)
         }
         collectionVC.didLongPress = {
             [weak self] record in
-            guard let self else { return }
+            guard let self, self.presentedViewController == nil else { return }
             let deleteAction = UIAlertAction(title: NSLocalizedString("Delete", comment: "Delete Action"), style: .destructive) { [weak self] _ in
                 guard let self,
                       let record = record as? ToViewData
@@ -61,7 +60,7 @@ class ToViewViewController: StandardVideoCollectionViewController<ToViewData> {
     }
 
     private func confirmClearWatched() {
-        guard !isClearingWatched else { return }
+        guard !isClearingWatched, presentedViewController == nil else { return }
         let clearAction = UIAlertAction(title: "清除", style: .destructive) { [weak self] _ in
             self?.clearWatched()
         }
@@ -89,6 +88,7 @@ class ToViewViewController: StandardVideoCollectionViewController<ToViewData> {
             } catch let err {
                 guard let self else { return }
                 self.isClearingWatched = false
+                guard self.viewIfLoaded?.window != nil, self.presentedViewController == nil else { return }
                 var message = "\(err)"
                 if let requestError = err as? RequestError,
                    case let .statusFail(code, msg) = requestError
@@ -104,11 +104,18 @@ class ToViewViewController: StandardVideoCollectionViewController<ToViewData> {
 
     func del(with toViewItem: ToViewData) {
         let aid = toViewItem.aid
-        guard let csrf = CookieHandler.shared.csrf() else { return }
-        AF.request("https://api.bilibili.com/x/v2/history/toview/del", method: .post, parameters: ["aid": aid, "csrf": csrf]).responseData {
-            [weak self] resp in
-            print(resp.result)
-            self?.reloadData()
+        guard aid > 0, CookieHandler.shared.csrf() != nil, deleting.insert(aid).inserted else { return }
+        WebRequest.requestJSON(method: .post, url: "https://api.bilibili.com/x/v2/history/toview/del",
+                               parameters: ["aid": aid]) { [weak self] result in
+            guard let self else { return }
+            self.deleting.remove(aid)
+            if case .success = result {
+                self.reloadData()
+            } else if self.viewIfLoaded?.window != nil, self.presentedViewController == nil {
+                let alert = UIAlertController(title: "删除失败", message: "请稍后重试", preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "Ok", style: .cancel))
+                self.present(alert, animated: true)
+            }
         }
     }
 
@@ -149,10 +156,7 @@ struct ToViewData: PlayableData, Codable {
     }
 
     var avatar: URL? {
-        if owner.face != nil {
-            return URL(string: owner.face!)
-        }
-        return nil
+        owner.face.flatMap { URL(string: $0) }
     }
 
     var date: String? {

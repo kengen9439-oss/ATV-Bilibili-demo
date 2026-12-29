@@ -139,13 +139,17 @@ final class VideoSequenceProvider {
     }
 
     func moveNext() async -> PlayInfo? {
-        await prefetchMoreIfNeeded()
-        guard !Task.isCancelled, hasNext else { return nil }
+        let previousIndex = currentIndex
+        let previous = current()
+        if !hasNext { await prefetchMoreIfNeeded() }
+        guard !Task.isCancelled, currentIndex == previousIndex, current() == previous, hasNext else { return nil }
         clearTemporaryOverrides()
         currentIndex += 1
-        let next = playSeq[currentIndex]
-        await prefetchMoreIfNeeded()
-        return next
+        // Do not suspend between committing the cursor and returning its item.
+        if onNeedMore != nil, count - currentIndex - 1 < preloadThreshold {
+            Task { [weak self] in await self?.prefetchMoreIfNeeded() }
+        }
+        return playSeq[currentIndex]
     }
 
     func prefetchMoreIfNeeded() async {
@@ -230,7 +234,9 @@ class VideoPlayerViewController: CommonPlayerViewController {
         viewModel.onOpenUpSpace = { [weak self] mid in
             self?.showUpSpace(mid: mid)
         }
-        viewModel.loadResult.receive(on: DispatchQueue.main).sink { [weak self] result in
+        // Main-actor sends must stay in the same turn as the generation check.
+        viewModel.loadResult.sink { [weak self] result in
+            guard self?.isStopping == false else { return }
             switch result {
             case let .failure(err):
                 self?.handleLoadFailure(message: err)
@@ -281,7 +287,7 @@ class VideoPlayerViewController: CommonPlayerViewController {
                 onDismissWithPlayInfo?(dismissPlayInfo)
             }
         }
-        stopAsyncWork()
+        if !isPictureInPictureRunning { stopAsyncWork() }
     }
 
     override func stopPlayback() {
@@ -290,6 +296,7 @@ class VideoPlayerViewController: CommonPlayerViewController {
     }
 
     override func playerDidStart(player: AVPlayer) {
+        viewModel.didStartPlayback()
         switch playMode {
         case .preview:
             onPlaybackStarted?()

@@ -12,6 +12,8 @@ class VideoPlayListPlugin: NSObject, CommonPlayerPlugin {
     private let detailActionIdentifier = "video.detail"
     private let upSpaceActionIdentifier = "video.upspace"
     private weak var playerVC: AVPlayerViewController?
+    private var advanceTask: Task<Void, Never>?
+    private var canAdvance = true
     var onPlayEnd: (() -> Void)?
     var onPlayNextWithInfo: ((PlayInfo) -> Void)?
     var onShowCurrentDetail: ((PlayInfo) -> Void)?
@@ -37,13 +39,38 @@ class VideoPlayListPlugin: NSObject, CommonPlayerPlugin {
         self.playerVC = playerVC
     }
 
-    func playerWillStart(player: AVPlayer) {
-        guard let playerVC else { return }
-        var actions = playerVC.infoViewActions.filter {
+    deinit {
+        advanceTask?.cancel()
+    }
+
+    func playerDidCleanUp(player: AVPlayer) {
+        advanceTask?.cancel()
+        advanceTask = nil
+    }
+
+    func stopAdvancing() {
+        canAdvance = false
+        advanceTask?.cancel()
+        advanceTask = nil
+    }
+
+    func playerWillCleanUp(playerVC: AVPlayerViewController) {
+        stopAdvancing()
+        playerVC.infoViewActions = otherActions(in: playerVC)
+        self.playerVC = nil
+    }
+
+    private func otherActions(in playerVC: AVPlayerViewController) -> [UIAction] {
+        playerVC.infoViewActions.filter {
             !$0.identifier.rawValue.hasPrefix(nextActionIdentifierPrefix) &&
                 $0.identifier.rawValue != detailActionIdentifier &&
                 $0.identifier.rawValue != upSpaceActionIdentifier
         }
+    }
+
+    func playerWillStart(player: AVPlayer) {
+        guard let playerVC else { return }
+        var actions = otherActions(in: playerVC)
 
         if let sequenceProvider {
             let next = MainActor.assumeIsolated { () -> PlayInfo? in
@@ -54,10 +81,9 @@ class VideoPlayListPlugin: NSObject, CommonPlayerPlugin {
                 let nextAction = UIAction(title: "下一条",
                                           image: UIImage(systemName: "forward.end.fill"),
                                           identifier: .init(rawValue: "\(nextActionIdentifierPrefix).\(next.sequenceKey)"))
-                { [weak self] _ in
-                    Task { [weak self] in
-                        _ = await self?.playNext()
-                    }
+                { [weak self, weak player] _ in
+                    guard let player else { return }
+                    self?.advance(player: player, atEnd: false)
                 }
                 actions.append(nextAction)
             }
@@ -74,7 +100,7 @@ class VideoPlayListPlugin: NSObject, CommonPlayerPlugin {
         }
 
         if let ownerMid, ownerMid > 0, let onOpenUpSpace {
-            let upTitle = (ownerName?.isEmpty == false) ? "博主：\(ownerName!)" : "博主主页"
+            let upTitle = ownerName.flatMap { $0.isEmpty ? nil : "博主：\($0)" } ?? "博主主页"
             let upAction = UIAction(title: upTitle,
                                     image: UIImage(systemName: "person.crop.circle"),
                                     identifier: .init(rawValue: upSpaceActionIdentifier))
@@ -109,7 +135,7 @@ class VideoPlayListPlugin: NSObject, CommonPlayerPlugin {
             actions.append(detailAction)
         }
         if let ownerMid, ownerMid > 0, let onOpenUpSpace {
-            let upTitle = (ownerName?.isEmpty == false) ? "进入博主主页（\(ownerName!)）" : "进入博主主页"
+            let upTitle = ownerName.flatMap { $0.isEmpty ? nil : "进入博主主页（\($0)）" } ?? "进入博主主页"
             let upAction = UIAction(title: upTitle, image: UIImage(systemName: "person.crop.circle")) { _ in
                 onOpenUpSpace(ownerMid)
             }
@@ -130,34 +156,36 @@ class VideoPlayListPlugin: NSObject, CommonPlayerPlugin {
     }
 
     func playerDidEnd(player: AVPlayer) {
-        Task { [weak self] in
-            guard let self else { return }
-            if !(await playNext()) {
-                if Settings.loopPlay {
-                    await MainActor.run {
-                        self.sequenceProvider?.reset()
-                    }
-                    if !(await playNext()) {
-                        player.currentItem?.seek(to: .zero, completionHandler: nil)
-                        player.play()
-                    }
-                    return
-                }
-                await MainActor.run { [weak self] in
-                    self?.onPlayEnd?()
-                }
-            }
-        }
+        advance(player: player, atEnd: true)
     }
 
-    @discardableResult
-    private func playNext() async -> Bool {
-        if let next = await sequenceProvider?.moveNext() {
-            await MainActor.run { [weak self] in
-                self?.onPlayNextWithInfo?(next)
+    private func advance(player: AVPlayer, atEnd: Bool) {
+        guard canAdvance, advanceTask == nil, playerVC?.player === player else { return }
+        advanceTask = Task { @MainActor [weak self, weak player, sequenceProvider] in
+            defer {
+                if !Task.isCancelled { self?.advanceTask = nil }
             }
-            return true
+            guard !Task.isCancelled, let player, self?.playerVC?.player === player else { return }
+            let previous = sequenceProvider?.current()
+            let next = await sequenceProvider?.moveNext()
+            guard !Task.isCancelled, let self, self.playerVC?.player === player else { return }
+            if let next {
+                guard sequenceProvider?.current() == next else { return }
+                self.onPlayNextWithInfo?(next)
+                return
+            }
+            guard atEnd, sequenceProvider?.current() == previous else { return }
+            guard Settings.loopPlay else {
+                self.onPlayEnd?()
+                return
+            }
+            sequenceProvider?.reset()
+            if let first = sequenceProvider?.current(), first != previous {
+                self.onPlayNextWithInfo?(first)
+            } else {
+                player.currentItem?.seek(to: .zero, completionHandler: nil)
+                player.play()
+            }
         }
-        return false
     }
 }

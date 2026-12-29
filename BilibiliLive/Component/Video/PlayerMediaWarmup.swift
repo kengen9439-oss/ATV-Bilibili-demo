@@ -16,6 +16,14 @@ final class PreparedPlayerMedia: @unchecked Sendable {
         self.asset = asset
         self.delegate = delegate
     }
+
+    var hasPenalizedHost: Bool {
+        guard let host = delegate.currentSegmentHost?.lowercased() else { return false }
+        let candidates = delegate.cdnCandidates
+        guard candidates.count > 1 else { return false }
+        let healthy = SidxDownloader.orderedURLs(candidates, excludePenalized: true)
+        return !healthy.isEmpty && !healthy.contains { URLComponents(string: $0)?.host?.lowercased() == host }
+    }
 }
 
 enum PlayerMediaFactory {
@@ -31,7 +39,10 @@ enum PlayerMediaFactory {
                         enableIFrameThumbnails: Bool = Settings.scrubThumbnailEnabled,
                         hdrStrategy: HDRPlaybackStrategy = .patchedHvc1) async throws -> PreparedPlayerMedia
     {
-        let playURL = URL(string: BilibiliVideoResourceLoaderDelegate.URLs.play)!
+        try Task.checkCancellation()
+        guard let playURL = URL(string: BilibiliVideoResourceLoaderDelegate.URLs.play) else {
+            throw URLError(.badURL)
+        }
         let headers: [String: String] = [
             "User-Agent": Keys.userAgent,
             "Referer": Keys.referer(for: aid, epid: epid),
@@ -66,6 +77,7 @@ enum PlayerMediaFactory {
                 await prewarmTask
                 try Task.checkCancellation()
             } onCancel: {
+                asset.cancelLoading()
                 delegate.cancelPendingIndexLoads()
             }
         } else {
@@ -83,6 +95,7 @@ enum PlayerMediaFactory {
                 await prewarmTask
                 try Task.checkCancellation()
             } onCancel: {
+                asset.cancelLoading()
                 delegate.cancelPendingIndexLoads()
             }
         }
@@ -94,6 +107,7 @@ actor PlayerMediaWarmupManager {
     private struct InFlightEntry {
         let token: UUID
         let task: Task<PreparedPlayerMedia, Error>
+        var waiters = Set<UUID>()
     }
 
     private let maxPreparedEntries = 4
@@ -121,15 +135,19 @@ actor PlayerMediaWarmupManager {
         let settingsKey = "q\(Settings.mediaQuality.qn)_avc\(Settings.preferAvc ? 1 : 0)_lock\(Settings.lockInitialStream ? 1 : 0)_la\(Settings.losslessAudio ? 1 : 0)_cdn\(Settings.autoCDNProbeEnabled ? 1 : 0)_thumb\(Settings.scrubThumbnailEnabled ? 1 : 0)"
         let key = resolvedPlayInfo.sequenceKey + "#" + transportCacheKey(for: transportSnapshot) + "#" + settingsKey
         if let cached = prepared[key] {
-            touch(key)
-            return cached
+            if !cached.hasPenalizedHost {
+                touch(key)
+                return cached
+            }
+            prepared[key] = nil
+            accessOrder.removeAll { $0 == key }
         }
         if let entry = inFlight[key] {
             return try await resolve(entry, for: key)
         }
 
         let token = UUID()
-        let task = Task<PreparedPlayerMedia, Error> {
+        let task = Task<PreparedPlayerMedia, Error> { [playContextCache] in
             try Task.checkCancellation()
             let snapshot = try await playContextCache.context(for: resolvedPlayInfo, mode: .regular)
             try Task.checkCancellation()
@@ -157,9 +175,18 @@ actor PlayerMediaWarmupManager {
     }
 
     private func resolve(_ entry: InFlightEntry, for key: String) async throws -> PreparedPlayerMedia {
+        // A focus change can cancel a speculative preload while a fullscreen
+        // player is joining the same request. Only cancel the last waiter.
+        let waiter = UUID()
+        inFlight[key]?.waiters.insert(waiter)
         do {
-            let media = try await entry.task.value
-            if let cached = prepared[key] {
+            let media = try await withTaskCancellationHandler {
+                try await entry.task.value
+            } onCancel: {
+                Task { await self.cancelWaiter(waiter, for: key, token: entry.token) }
+            }
+            try Task.checkCancellation()
+            if let cached = prepared[key], cached === media {
                 touch(key)
                 return cached
             }
@@ -172,10 +199,21 @@ actor PlayerMediaWarmupManager {
             trimToCapacity()
             return media
         } catch {
-            if inFlight[key]?.token == entry.token {
+            if Task.isCancelled {
+                cancelWaiter(waiter, for: key, token: entry.token)
+            } else if inFlight[key]?.token == entry.token {
                 inFlight[key] = nil
             }
             throw error
+        }
+    }
+
+    private func cancelWaiter(_ waiter: UUID, for key: String, token: UUID) {
+        guard inFlight[key]?.token == token,
+              inFlight[key]?.waiters.remove(waiter) != nil else { return }
+        if inFlight[key]?.waiters.isEmpty == true {
+            inFlight[key]?.task.cancel()
+            inFlight[key] = nil
         }
     }
 

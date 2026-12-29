@@ -4,17 +4,16 @@ import UIKit
 private extension ApiRequest.FeedResp.Items {
     func toFeaturedFeedFlowItem(durationLimit: FeaturedDurationLimit) -> FeedFlowItem? {
         guard goto == "av", can_play == 1 else { return nil }
-        if Settings.featuredContentSafetyFilterEnabled,
-           !FeaturedContentSafetyFilter.allows(feedItem: self)
-        {
-            return nil
-        }
-
         let aidValue = Int(param) ?? player_args?.aid ?? 0
         let cidValue = player_args?.cid ?? 0
         let durationValue = player_args?.duration ?? 0
         guard aidValue > 0, cidValue > 0, durationValue > 0 else { return nil }
         if let maxDuration = durationLimit.maxDuration, durationValue > maxDuration {
+            return nil
+        }
+        if Settings.featuredContentSafetyFilterEnabled,
+           !FeaturedContentSafetyFilter.allows(feedItem: self)
+        {
             return nil
         }
 

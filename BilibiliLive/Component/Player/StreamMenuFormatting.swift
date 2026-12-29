@@ -307,9 +307,7 @@ struct LiveStream: Codable {
 
 enum StreamMenuFormatting {
     static func formatFrameRate(_ value: Double) -> String? {
-        guard value.isFinite, value > 0 else { return nil }
-        let rounded = Int(value.rounded())
-        guard rounded > 0 else { return nil }
+        guard let rounded = Int(exactly: value.rounded()), rounded > 0 else { return nil }
         return "\(rounded)fps"
     }
 

@@ -31,10 +31,7 @@ class SegmentViewController: UIViewController, BLTabBarContentVCProtocol {
                                                selector: #selector(handleThemeAccentDidChange),
                                                name: .themeAccentDidChange,
                                                object: nil)
-        if categories.isEmpty {
-        } else {
-            initSegmentedControl()
-        }
+        initSegmentedControl()
     }
 
     @objc private func handleThemeAccentDidChange() {
@@ -44,9 +41,7 @@ class SegmentViewController: UIViewController, BLTabBarContentVCProtocol {
     }
 
     func initSegmentedControl() {
-        if segmentedControl != nil {
-            return
-        }
+        guard !categories.isEmpty, segmentedControl == nil else { return }
 
         let items = categories.map { $0.title }
         segmentedControl = UISegmentedControl(items: items)
@@ -101,6 +96,7 @@ class SegmentViewController: UIViewController, BLTabBarContentVCProtocol {
     }
 
     func setViewController(vc: UIViewController) {
+        guard vc !== currentViewController else { return }
         currentViewController?.willMove(toParent: nil)
         currentViewController?.view.removeFromSuperview()
         currentViewController?.removeFromParent()

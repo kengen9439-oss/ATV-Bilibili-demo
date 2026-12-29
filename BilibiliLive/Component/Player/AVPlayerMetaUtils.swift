@@ -19,8 +19,11 @@ enum AVPlayerMetaUtils {
         ]
         var metas = mapping.compactMap { createMetadataItem(for: $0, value: $1) }
 
-        MainActor.callSafely {
-            player.currentItem?.externalMetadata = metas
+        guard !Task.isCancelled, let currentItem = await MainActor.run(body: { player.currentItem }) else { return }
+        let initialMetadata = metas
+        await MainActor.run {
+            guard !Task.isCancelled, player.currentItem === currentItem else { return }
+            currentItem.externalMetadata = initialMetadata
         }
 
         var nowPlayingInfo: [String: Any] = [
@@ -36,19 +39,20 @@ enum AVPlayerMetaUtils {
                    .processor(DownsamplingImageProcessor(size: CGSize(width: 640, height: 360))),
                ]
            ),
+           !Task.isCancelled,
            let data = resource.image.pngData(),
            let item = createMetadataItem(for: .commonIdentifierArtwork, value: data)
         {
             metas.append(item)
-            MainActor.callSafely {
-                player.currentItem?.externalMetadata = metas
-            }
-
             let artwork = MPMediaItemArtwork(boundsSize: resource.image.size) { _ in resource.image }
             nowPlayingInfo[MPMediaItemPropertyArtwork] = artwork
         }
 
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = nowPlayingInfo
+        await MainActor.run { [metas, nowPlayingInfo] in
+            guard !Task.isCancelled, player.currentItem === currentItem else { return }
+            currentItem.externalMetadata = metas
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nowPlayingInfo
+        }
     }
 
     static func createMetadataItem(for identifier: AVMetadataIdentifier, value: Any?) -> AVMetadataItem? {

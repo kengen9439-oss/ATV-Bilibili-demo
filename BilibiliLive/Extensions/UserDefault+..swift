@@ -27,7 +27,7 @@ struct UserDefault<T> {
 
             return value as? T ?? defaultValue
         }
-        set {
+        nonmutating set {
             if let value = newValue as? OptionalProtocol, value.isNil() {
                 userDefaults.removeObject(forKey: key)
             } else {
@@ -40,7 +40,8 @@ struct UserDefault<T> {
 @propertyWrapper
 struct UserDefaultCodable<T: Codable> {
     private final class CacheBox {
-        private let lock = NSLock()
+        // UserDefaults observers may read the same preference synchronously.
+        private let lock = NSRecursiveLock()
         private var loaded = false
         private var value: T?
 
@@ -56,11 +57,12 @@ struct UserDefaultCodable<T: Codable> {
             return decoded
         }
 
-        func set(_ newValue: T?) {
+        func set(_ newValue: T?, persist: () -> Void) {
             lock.lock()
             defer { lock.unlock() }
             value = newValue
             loaded = true
+            persist()
         }
     }
 
@@ -82,13 +84,11 @@ struct UserDefaultCodable<T: Codable> {
             }
             return value ?? defaultValue
         }
-        set {
+        nonmutating set {
             if let value = newValue as? OptionalProtocol, value.isNil() {
-                userDefaults.removeObject(forKey: key)
-                cache.set(nil)
-            } else {
-                userDefaults.set(codable: newValue, forKey: key)
-                cache.set(newValue)
+                cache.set(nil) { userDefaults.removeObject(forKey: key) }
+            } else if let data = try? JSONEncoder().encode(newValue) {
+                cache.set(newValue) { userDefaults.set(data, forKey: key) }
             }
         }
     }
@@ -105,11 +105,6 @@ extension Optional: OptionalProtocol {
 }
 
 extension UserDefaults {
-    func set<Element: Codable>(codable: Element, forKey key: String) {
-        let data = try? JSONEncoder().encode(codable)
-        setValue(data, forKey: key)
-    }
-
     func codable<Element: Codable>(forKey key: String) -> Element? {
         guard let data = data(forKey: key) else { return nil }
         let element = try? JSONDecoder().decode(Element.self, from: data)

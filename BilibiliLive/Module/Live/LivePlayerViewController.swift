@@ -22,11 +22,13 @@ class LivePlayerViewController: CommonPlayerViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
 
-        viewModel = LivePlayerViewModel(room: room!)
+        guard let room else {
+            showErrorAlertAndExit(message: "直播间信息无效")
+            return
+        }
+        viewModel = LivePlayerViewModel(room: room)
         viewModel?.onPluginReady = { [weak self] plugins in
-            DispatchQueue.main.async {
-                plugins.forEach { self?.addPlugin(plugin: $0) }
-            }
+            plugins.forEach { self?.addPlugin(plugin: $0) }
         }
 
         viewModel?.onError = { [weak self] in

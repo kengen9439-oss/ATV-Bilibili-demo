@@ -36,8 +36,21 @@ struct PlayURLRequestOptions: Hashable {
                                                        supportMultiAudio: false)
 }
 
-enum NoCookieSession {
-    static let session = Session(configuration: URLSessionConfiguration.ephemeral)
+enum RequestSessions {
+    // URLSession copies its configuration at construction time.
+    static let authenticated = makeSession(cookies: true)
+    static let anonymous = makeSession(cookies: false)
+
+    private static func makeSession(cookies: Bool) -> Session {
+        let configuration = cookies ? URLSessionConfiguration.af.default : URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 10
+        configuration.timeoutIntervalForResource = 30
+        if !cookies {
+            configuration.httpShouldSetCookies = false
+            configuration.httpCookieStorage = nil
+        }
+        return Session(configuration: configuration)
+    }
 }
 
 enum WebRequest {
@@ -74,9 +87,10 @@ enum WebRequest {
                             complete: ((Result<Data, RequestError>) -> Void)? = nil)
     {
         var parameters = parameters
-        if method != .get {
-            parameters["biliCSRF"] = CookieHandler.shared.csrf()
-            parameters["csrf"] = CookieHandler.shared.csrf()
+        if method != .get, !noCookie {
+            let csrf = CookieHandler.shared.csrf()
+            parameters["biliCSRF"] = csrf
+            parameters["csrf"] = csrf
         }
 
         var afheaders = HTTPHeaders()
@@ -94,25 +108,24 @@ enum WebRequest {
             afheaders.add(HTTPHeader(name: "Referer", value: Keys.referer))
         }
 
-        var session = Session.default
-        if noCookie {
-            session = NoCookieSession.session
-            session.sessionConfiguration.httpShouldSetCookies = false
-        }
-        session.sessionConfiguration.timeoutIntervalForResource = 10
-        session.sessionConfiguration.timeoutIntervalForRequest = 10
+        let session = noCookie ? RequestSessions.anonymous : RequestSessions.authenticated
+        let requestingMID = ApiRequest.getToken()?.mid
 
         let completionHandler: (AFDataResponse<Data>) -> Void = { response in
             switch response.result {
             case let .success(data):
                 complete?(.success(data))
-            case let .failure(err):
-                print(err)
+            case .failure:
                 complete?(.failure(.networkFail))
             }
         }
 
         addWbiSign(method: method, url: url, parameters: parameters) { wbiSign in
+            // A pending signature may complete after the active account changed.
+            guard noCookie || requestingMID == ApiRequest.getToken()?.mid else {
+                DispatchQueue.main.async { complete?(.failure(.networkFail)) }
+                return
+            }
             if let wbiSign {
                 session.request(wbiSign,
                                 method: method,
@@ -142,14 +155,16 @@ enum WebRequest {
             switch response {
             case let .success(data):
                 let json = JSON(data)
-                let errorCode = json["code"].intValue
+                guard let errorCode = json["code"].int ?? Int(json["code"].stringValue) else {
+                    complete?(.failure(.decodeFail(message: "无效的接口响应")))
+                    return
+                }
                 if errorCode != 0 {
                     let message = json["message"].stringValue
-                    print(errorCode, message)
 
                     // Handle captcha validation error (-352)
                     if errorCode == -352 {
-                        Logger.warn("WbiSign error (code=-352), clearing cache. URL: \(url)")
+                        Logger.warn("WbiSign error (code=-352), clearing cache")
                         WbiKeysCache.shared.clear()
                     }
 
@@ -157,9 +172,6 @@ enum WebRequest {
                     return
                 }
                 let dataj = json[dataObj]
-                #if DEBUG
-                    print("\(url) response: \(json)")
-                #endif
                 complete?(.success(dataj))
             case let .failure(err):
                 complete?(.failure(err))
@@ -184,19 +196,20 @@ enum WebRequest {
                     let object = try (decoder ?? JSONDecoder()).decode(T.self, from: data)
                     complete?(.success(object))
                 } catch let err {
-                    Logger.warn("decode fail: \(err)")
                     complete?(.failure(.decodeFail(message: err.localizedDescription + String(describing: err))))
                 }
             case let .failure(err):
-                Logger.warn("request fail: \(err)")
                 complete?(.failure(err))
             }
         }
     }
 
     static func requestIndex(completion: (() -> Void)? = nil) {
+        let token = ApiRequest.getToken()
         requestData(url: "https://www.bilibili.com") { _ in
-            CookieHandler.shared.backupCookies()
+            if token == ApiRequest.getToken() {
+                CookieHandler.shared.backupCookies()
+            }
             completion?()
         }
     }
@@ -305,13 +318,8 @@ extension WebRequest {
         try await request(url: EndPoint.userEpisodeInfo, parameters: ["ep_id": epid])
     }
 
-    static func requestHistory(complete: (([HistoryData]) -> Void)?) {
-        request(url: "https://api.bilibili.com/x/v2/history") {
-            (result: Result<[HistoryData], RequestError>) in
-            if let data = try? result.get() {
-                complete?(data)
-            }
-        }
+    static func requestHistory(complete: @escaping (Result<[HistoryData], RequestError>) -> Void) {
+        request(url: "https://api.bilibili.com/x/v2/history", complete: complete)
     }
 
     static func requestTopFeedRecommend(pageIndex: Int, pageSize: Int = 12) async throws -> WebTopFeedRecommendResponse {
@@ -553,22 +561,18 @@ extension WebRequest {
         parameters["local_id"] = 0
         parameters["mobi_app"] = "android"
 
-        // 同步b站cookie给代理域
-//        var headers: [String: String] = [:]
-//        if let cookies = Session.default.sessionConfiguration.httpCookieStorage?.cookies(for: URL(string: "https://api.bilibili.com")!) {
-//            headers = HTTPCookie.requestHeaderFields(with: cookies)
-//        }
-
         return try await request(url: url,
                                  parameters: parameters,
                                  dataObj: "result")
     }
 
-    static func requestReplys(aid: Int, complete: ((Replys) -> Void)?) {
+    static func requestReplys(aid: Int, onFailure: (() -> Void)? = nil, complete: ((Replys) -> Void)?) {
         request(url: "https://api.bilibili.com/x/v2/reply", parameters: ["type": 1, "oid": aid, "sort": 1, "nohot": 0]) {
             (result: Result<Replys, RequestError>) in
             if let details = try? result.get() {
                 complete?(details)
+            } else {
+                onFailure?()
             }
         }
     }
@@ -577,13 +581,15 @@ extension WebRequest {
         struct SubtitlContenteResp: Codable {
             let body: [SubtitleContent]
         }
-        let resp = try await AF.request(url).serializingDecodable(SubtitlContenteResp.self).value
+        let resp = try await RequestSessions.authenticated.request(url).serializingDecodable(SubtitlContenteResp.self).value
         return resp.body
     }
 
     static func requestCid(aid: Int) async throws -> Int {
         let res = try await requestJSON(url: "https://api.bilibili.com/x/player/pagelist?aid=\(aid)&jsonp=jsonp")
-        let cid = res[0]["cid"].intValue
+        guard let cid = res.array?.first?["cid"].int, cid > 0 else {
+            throw RequestError.decodeFail(message: "视频分集信息缺失")
+        }
         return cid
     }
 
@@ -670,25 +676,23 @@ extension WebRequest {
     }
 
     static func logout(complete: (() -> Void)? = nil) {
-        request(method: .post, url: EndPoint.logout) {
-            (result: Result<[String: String], RequestError>) in
-            if let details = try? result.get() {
-                print("logout success")
-                print(details)
-            } else {
-                print("logout fail")
-            }
-            CookieHandler.shared.removeCookie()
+        let mid = ApiRequest.getToken()?.mid
+        // A late logout response must not expire another account's shared cookies.
+        let cookies = CookieHandler.shared.getCookie(forURL: EndPoint.logout)
+        let headers = HTTPCookie.requestHeaderFields(with: cookies)
+        var parameters = Parameters()
+        if let csrf = cookies.first(where: { $0.name == "bili_jct" })?.value {
+            parameters["biliCSRF"] = csrf
+            parameters["csrf"] = csrf
+        }
+        requestData(method: .post, url: EndPoint.logout, parameters: parameters, headers: headers, noCookie: true) { _ in
+            guard mid == ApiRequest.getToken()?.mid else { return }
             complete?()
         }
     }
 
-    static func requestLoginInfo(accessKey: String? = nil, complete: ((Result<JSON, RequestError>) -> Void)?) {
-        var parameters: [String: Any] = [:]
-        if let accessKey {
-            parameters["access_key"] = accessKey
-        }
-        requestJSON(url: "https://api.bilibili.com/x/web-interface/nav", parameters: parameters, complete: complete)
+    static func requestLoginInfo(complete: ((Result<JSON, RequestError>) -> Void)?) {
+        requestJSON(url: "https://api.bilibili.com/x/web-interface/nav", complete: complete)
     }
 }
 
@@ -716,10 +720,7 @@ struct HistoryData: DisplayData, Codable {
     let title: String
     var ownerName: String { owner.name }
     var avatar: URL? {
-        if owner.face != nil {
-            return URL(string: owner.face!)
-        }
-        return nil
+        owner.face.flatMap { URL(string: $0) }
     }
 
     var date: String? {
@@ -897,10 +898,7 @@ extension VideoDetail: DisplayData {
     var ownerName: String { View.owner.name }
     var pic: URL? { View.pic }
     var avatar: URL? {
-        if View.owner.face != nil {
-            return URL(string: View.owner.face!)
-        }
-        return nil
+        View.owner.face.flatMap { URL(string: $0) }
     }
 
     var date: String? { DateFormatter.stringFor(timestamp: View.pubdate) }
@@ -909,10 +907,7 @@ extension VideoDetail: DisplayData {
 extension VideoDetail.Info: DisplayData, PlayableData {
     var ownerName: String { owner.name }
     var avatar: URL? {
-        if owner.face != nil {
-            return URL(string: owner.face!)
-        }
-        return nil
+        owner.face.flatMap { URL(string: $0) }
     }
 
     var date: String? { DateFormatter.stringFor(timestamp: pubdate) }
@@ -1276,7 +1271,7 @@ struct SubtitleContent: Codable, Hashable {
 extension URL {
     func addSchemeIfNeed() -> URL {
         if scheme == nil {
-            return URL(string: "https:\(absoluteString)")!
+            return URL(string: "https:\(absoluteString)") ?? self
         }
         return self
     }

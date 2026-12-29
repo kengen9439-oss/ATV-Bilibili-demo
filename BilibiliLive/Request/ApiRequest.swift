@@ -61,7 +61,7 @@ enum ApiRequest {
         rawParam.append(appsec)
 
         let md5 = Insecure.MD5
-            .hash(data: rawParam.data(using: .utf8)!)
+            .hash(data: Data(rawParam.utf8))
             .map { String(format: "%02hhx", $0) }
             .joined()
         newParam["sign"] = md5
@@ -84,30 +84,41 @@ enum ApiRequest {
                             complete: ((Result<JSON, RequestError>) -> Void)? = nil)
     {
         var parameters = parameters
+        let token = auth ? getToken() : nil
         if auth {
-            parameters["access_key"] = getToken()?.accessToken
+            parameters["access_key"] = token?.accessToken
         }
         parameters = sign(for: parameters)
-        AF.request(url, method: method, parameters: parameters, encoding: encoding).responseData { response in
+        // QR polling and refresh must not replace shared cookies before the
+        // caller checks that this login attempt still owns the session.
+        let isRefresh = parameters["refresh_token"] != nil
+        let session = (!auth || isRefresh) ? RequestSessions.anonymous : RequestSessions.authenticated
+        session.request(url, method: method, parameters: parameters, encoding: encoding).responseData { response in
             switch response.result {
             case let .success(data):
                 let json = JSON(data)
-                let errorCode = json["code"].intValue
+                guard let errorCode = json["code"].int ?? Int(json["code"].stringValue) else {
+                    complete?(.failure(.decodeFail(message: "无效的接口响应")))
+                    return
+                }
                 if errorCode != 0 {
-                    if errorCode == -101 {
-                        AccountManager.shared.handleAuthenticationFailure()
-                        if !AccountManager.shared.isLoggedIn {
-                            AppDelegate.shared.showLogin()
+                    if errorCode == -101, let token {
+                        MainActor.callSafely {
+                            guard token == getToken(), isRefresh || refreshingToken != token else { return }
+                            AccountManager.shared.handleAuthenticationFailure()
+                            if AccountManager.shared.isLoggedIn {
+                                AppDelegate.shared.resetTabBar()
+                            } else {
+                                AppDelegate.shared.showLogin()
+                            }
                         }
                     }
                     let message = json["message"].stringValue
-                    print(errorCode, message)
                     complete?(.failure(.statusFail(code: errorCode, message: message)))
                     return
                 }
                 complete?(.success(json))
-            case let .failure(err):
-                print(err)
+            case .failure:
                 complete?(.failure(.networkFail))
             }
         }
@@ -129,7 +140,6 @@ enum ApiRequest {
                     let object = try decoder.decode(T.self, from: data)
                     complete?(.success(object))
                 } catch let err {
-                    print(err)
                     complete?(.failure(.decodeFail(message: err.localizedDescription + String(describing: err))))
                 }
             case let .failure(err):
@@ -152,7 +162,7 @@ enum ApiRequest {
         }
     }
 
-    static func requestLoginQR(handler: ((String, String) -> Void)? = nil) {
+    static func requestLoginQR(handler: @escaping (String?, String?) -> Void) {
         class Resp: Codable {
             let authCode: String
             let url: String
@@ -164,9 +174,9 @@ enum ApiRequest {
             (result: Result<Resp, RequestError>) in
             switch result {
             case let .success(res):
-                handler?(res.authCode, res.url)
-            case let .failure(error):
-                print(error)
+                handler(res.authCode, res.url)
+            case .failure:
+                handler(nil, nil)
             }
         }
     }
@@ -193,8 +203,8 @@ enum ApiRequest {
                                         .name: name,
                                         .value: value,
                                         .expires: Date(timeIntervalSince1970: TimeInterval(expires)),
-                                        HTTPCookiePropertyKey("HttpOnly"): httpOnly,
-                                        .path: ""])
+                                        HTTPCookiePropertyKey("HttpOnly"): httpOnly == 1 ? "TRUE" : "FALSE",
+                                        .path: "/"])
             }
         }
 
@@ -214,7 +224,10 @@ enum ApiRequest {
             case var .success(res):
                 res.tokenInfo.expireDate = Date().addingTimeInterval(TimeInterval(res.tokenInfo.expiresIn))
                 let cookies = res.cookieInfo.toCookies()
-                CookieHandler.shared.saveCookie(list: cookies, syncWithAccount: false)
+                guard res.tokenInfo.mid > 0, !res.tokenInfo.accessToken.isEmpty, !cookies.isEmpty else {
+                    handler?(.fail)
+                    return
+                }
                 handler?(.success(token: res.tokenInfo, cookies: cookies))
             case let .failure(error):
                 switch error {
@@ -222,30 +235,34 @@ enum ApiRequest {
                     switch code {
                     case 86038: handler?(.expire)
                     case 86039: handler?(.waiting)
-                    default:
-                        break
+                    default: handler?(.fail)
                     }
-                default:
-                    break
+                default: handler?(.fail)
                 }
             }
         }
     }
 
-    static func refreshToken() {
+    @MainActor private static var refreshingToken: LoginToken?
+
+    @MainActor static func refreshToken() {
+        guard let token = getToken(), !token.refreshToken.isEmpty, refreshingToken != token else { return }
+        refreshingToken = token
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        request(EndPoint.refresh, method: .post, parameters: ["refresh_token": getToken()?.refreshToken ?? ""], decoder: decoder) {
+        request(EndPoint.refresh, method: .post, parameters: ["refresh_token": token.refreshToken], decoder: decoder) {
             (result: Result<LoginResp, RequestError>) in
+            guard refreshingToken == token else { return }
+            refreshingToken = nil
+            guard getToken() == token else { return }
             switch result {
             case var .success(res):
                 res.tokenInfo.expireDate = Date().addingTimeInterval(TimeInterval(res.tokenInfo.expiresIn))
-                guard getToken()?.mid == res.tokenInfo.mid else { return }
-                let storage = CookieHandler.shared.cookieStorage
-                res.cookieInfo.toCookies().forEach { storage.setCookie($0) }
-                AccountManager.shared.updateActiveAccount(token: res.tokenInfo, cookies: storage.cookies)
-            case let .failure(err):
-                print(err)
+                guard token.mid == res.tokenInfo.mid, !res.tokenInfo.accessToken.isEmpty else { return }
+                let cookies = CookieHandler.shared.mergeCookies(res.cookieInfo.toCookies())
+                AccountManager.shared.updateActiveAccount(token: res.tokenInfo, cookies: cookies)
+            case .failure:
+                break
             }
         }
     }

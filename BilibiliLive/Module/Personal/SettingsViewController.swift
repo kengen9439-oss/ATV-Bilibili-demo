@@ -6,6 +6,7 @@
 //
 
 import Kingfisher
+import SnapKit
 import UIKit
 
 class SettingsViewController: UIViewController {
@@ -83,7 +84,13 @@ class SettingsViewController: UIViewController {
 
     var dataSource: UICollectionViewDiffableDataSource<SectionModel, CellModel>!
     private var imageCacheSizeText = "计算中..."
+    private var cacheSizeRequest = UUID()
     private weak var clearCacheCellModel: CellModel?
+    private var filterTask: Task<Void, Never>?
+
+    deinit {
+        filterTask?.cancel()
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -105,9 +112,11 @@ class SettingsViewController: UIViewController {
     }
 
     private func refreshImageCacheSize() {
+        let request = UUID()
+        cacheSizeRequest = request
         ImageCache.default.calculateDiskStorageSize { [weak self] result in
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, self.cacheSizeRequest == request else { return }
                 switch result {
                 case let .success(bytes):
                     let mb = Double(bytes) / 1024.0 / 1024.0
@@ -128,9 +137,8 @@ class SettingsViewController: UIViewController {
         }
         dataSource.supplementaryViewProvider = { [weak self] collectionView, kind, indexPath in
             let header = collectionView.dequeueReusableSupplementaryView(ofKind: kind, withReuseIdentifier: "HeaderView", for: indexPath) as! SettingsHeaderView
-            let title = self?.dataSource.snapshot().sectionIdentifiers[indexPath.section].title ?? UUID().uuidString
-
-            header.label.text = title
+            let sections = self?.dataSource?.snapshot().sectionIdentifiers ?? []
+            header.label.text = sections.indices.contains(indexPath.section) ? sections[indexPath.section].title : nil
             return header
         }
     }
@@ -139,6 +147,7 @@ class SettingsViewController: UIViewController {
         weak var weakSelf = self
         let cacheModel = CellModel(title: "清理图片缓存", desp: weakSelf?.imageCacheSizeText ?? "计算中...") { [weak self] update in
             guard let self else { return }
+            self.cacheSizeRequest = UUID()
             ImageCache.default.clearMemoryCache()
             ImageCache.default.clearDiskCache { [weak self] in
                 DispatchQueue.main.async {
@@ -280,10 +289,13 @@ class SettingsViewController: UIViewController {
 
             SectionModel(title: "弹幕") {
                 Toggle(title: "用户自定义弹幕屏蔽", setting: Settings.enableDanmuFilter, onChange: Settings.enableDanmuFilter.toggle()) {
-                    enable in
+                    [weak self] enable in
+                    self?.filterTask?.cancel()
                     if enable {
-                        Task {
+                        self?.filterTask = Task { @MainActor [weak self] in
                             let toast = await VideoDanmuFilter.shared.update()
+                            guard let self, !Task.isCancelled, Settings.enableDanmuFilter,
+                                  self.viewIfLoaded?.window != nil, self.presentedViewController == nil else { return }
                             let alert = UIAlertController(title: "同步结果", message: toast, preferredStyle: .alert)
                             alert.addAction(.init(title: "Ok", style: .cancel))
                             self.present(alert, animated: true)
@@ -365,9 +377,9 @@ extension SettingsViewController {
         return CellModel(title: title, desp: current()) { [weak self] update in
             let alert = UIAlertController(title: title, message: message, preferredStyle: .actionSheet)
 
-            for (idx, string) in optionString.enumerated() {
+            for (option, string) in zip(options, optionString) {
                 let action = UIAlertAction(title: string, style: .default) { _ in
-                    onSelect?(options[idx])
+                    onSelect?(option)
                     update()
                 }
                 alert.addAction(action)
@@ -380,22 +392,23 @@ extension SettingsViewController {
 
     func TextField(title: String,
                    message: String?,
-                   current: String,
+                   current: @autoclosure @escaping () -> String,
                    placeholder: String?,
                    isSecureTextEntry: Bool = false,
                    onSubmit: ((String?) -> Void)? = nil) -> CellModel
     {
-        return CellModel(title: title, desp: current) { [weak self] update in
+        return CellModel(title: title, desp: current()) { [weak self] update in
             let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
             alert.addTextField { textField in
-                textField.text = current
+                textField.text = current()
                 textField.keyboardType = .URL
                 textField.placeholder = placeholder
                 textField.isSecureTextEntry = isSecureTextEntry
             }
 
-            let action = UIAlertAction(title: "确定", style: .default) { _ in
-                onSubmit?(alert.textFields![0].text)
+            let action = UIAlertAction(title: "确定", style: .default) { [weak alert] _ in
+                guard let field = alert?.textFields?.first else { return }
+                onSubmit?(field.text)
                 update()
             }
             alert.addAction(action)
@@ -428,7 +441,7 @@ extension SettingsViewController: UICollectionViewDelegate {
     }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        let cellModel = dataSource.itemIdentifier(for: indexPath)!
+        guard presentedViewController == nil, let cellModel = dataSource.itemIdentifier(for: indexPath) else { return }
         cellModel.action?() { [weak cellModel] in
             cellModel?.updateAction?()
         }
@@ -436,6 +449,7 @@ extension SettingsViewController: UICollectionViewDelegate {
 }
 
 class SettingsSwitchCell: BLMotionCollectionViewCell {
+    private weak var representedModel: SettingsViewController.CellModel?
     private let blurView = BLTheme.makeGlassView(cornerRadius: 18)
     private let titleLabel = UILabel()
     private let badgeView = UIView()
@@ -451,13 +465,20 @@ class SettingsSwitchCell: BLMotionCollectionViewCell {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        representedModel = nil
+    }
+
     func set(with model: SettingsViewController.CellModel) {
+        representedModel = model
         titleLabel.text = model.title
         descLabel.text = model.desp()
         updateColor()
-        model.updateAction = { [weak self] in
-            self?.descLabel.text = model.desp()
-            self?.updateColor()
+        model.updateAction = { [weak self, weak model] in
+            guard let self, let model, self.representedModel === model else { return }
+            self.descLabel.text = model.desp()
+            self.updateColor()
         }
     }
 

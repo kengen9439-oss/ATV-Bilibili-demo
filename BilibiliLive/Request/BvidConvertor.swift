@@ -42,18 +42,16 @@ enum BvidConvertor {
             fixedBvid = "BV" + bvid
         }
         var bvidArray = Array(fixedBvid.utf8)
+        guard bvidArray.count == BV_LEN, fixedBvid.hasPrefix(PREFIX) else { return 0 }
 
         bvidArray.swapAt(3, 9)
         bvidArray.swapAt(4, 7)
 
-        let trimmedBvid = String(decoding: bvidArray[3...], as: UTF8.self)
-
         var tmp: UInt64 = 0
 
-        for char in trimmedBvid {
-            if let idx = data.firstIndex(of: char.utf8.first!) {
-                tmp = tmp * BASE + UInt64(idx)
-            }
+        for byte in bvidArray[3...] {
+            guard let idx = data.firstIndex(of: byte) else { return 0 }
+            tmp = tmp * BASE + UInt64(idx)
         }
 
         return (tmp & MASK_CODE) ^ XOR_CODE

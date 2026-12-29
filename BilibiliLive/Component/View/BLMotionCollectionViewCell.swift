@@ -31,6 +31,27 @@ class BLMotionCollectionViewCell: UICollectionViewCell {
         motionEffectH.minimumRelativeValue = -8
     }
 
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        guard !isFocused else { return }
+        removeMotionEffect(motionEffectH)
+        removeMotionEffect(motionEffectV)
+        updateTransform()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if layer.shadowOpacity > 0 { updateShadowPath() }
+    }
+
+    private func updateShadowPath() {
+        // Use the card or cover outline instead of rasterizing all labels and blur layers.
+        let surface = contentView.subviews.first ?? contentView
+        let rect = surface.convert(surface.bounds, to: self)
+        guard !rect.isEmpty, layer.shadowPath?.boundingBoxOfPath != rect else { return }
+        layer.shadowPath = UIBezierPath(roundedRect: rect, cornerRadius: surface.layer.cornerRadius).cgPath
+    }
+
     override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
         super.didUpdateFocus(in: context, with: coordinator)
         if isFocused {
@@ -52,6 +73,7 @@ class BLMotionCollectionViewCell: UICollectionViewCell {
         if isFocused {
             layer.zPosition = 10
             transform = CGAffineTransform(scaleX: scaleFactor, y: scaleFactor)
+            updateShadowPath()
             layer.shadowColor = UIColor.black.cgColor
             layer.shadowOffset = CGSizeMake(0, 14)
             layer.shadowOpacity = 0.45

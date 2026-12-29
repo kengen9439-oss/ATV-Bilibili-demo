@@ -17,19 +17,21 @@ extension UIView {
 
     @discardableResult
     func makeConstraintsToBindToSuperview(_ inset: UIEdgeInsets = .zero) -> Self {
+        guard let superview else { return self }
         return makeConstraints { [
-            $0.leftAnchor.constraint(equalTo: $0.superview!.leftAnchor, constant: inset.left),
-            $0.rightAnchor.constraint(equalTo: $0.superview!.rightAnchor, constant: -inset.right),
-            $0.topAnchor.constraint(equalTo: $0.superview!.topAnchor, constant: inset.top),
-            $0.bottomAnchor.constraint(equalTo: $0.superview!.bottomAnchor, constant: -inset.bottom),
+            $0.leftAnchor.constraint(equalTo: superview.leftAnchor, constant: inset.left),
+            $0.rightAnchor.constraint(equalTo: superview.rightAnchor, constant: -inset.right),
+            $0.topAnchor.constraint(equalTo: superview.topAnchor, constant: inset.top),
+            $0.bottomAnchor.constraint(equalTo: superview.bottomAnchor, constant: -inset.bottom),
         ] }
     }
 
     @discardableResult
     func makeConstraintsBindToCenterOfSuperview() -> Self {
+        guard let superview else { return self }
         return makeConstraints { [
-            $0.centerXAnchor.constraint(equalTo: $0.superview!.centerXAnchor),
-            $0.centerYAnchor.constraint(equalTo: $0.superview!.centerYAnchor),
+            $0.centerXAnchor.constraint(equalTo: superview.centerXAnchor),
+            $0.centerYAnchor.constraint(equalTo: superview.centerYAnchor),
         ] }
     }
 }

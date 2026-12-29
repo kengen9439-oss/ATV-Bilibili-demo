@@ -17,6 +17,7 @@ extension TimeInterval {
     /// - Parameter style: 格式化样式,默认为 .positional
     /// - Returns: 格式化后的时长字符串
     func timeString(style: DurationStyle = .positional) -> String {
+        guard isFinite, magnitude < Double(Int.max) else { return "" }
         let formatter = DateComponentsFormatter()
 
         switch style {

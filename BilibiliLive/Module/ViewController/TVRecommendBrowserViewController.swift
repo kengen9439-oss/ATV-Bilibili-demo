@@ -83,6 +83,7 @@ final class TVRecommendFeedFlowDataSource: FeedFlowDataSource {
                                                    startingPageIndex: 1,
                                                    startingHasMore: true,
                                                    seenItemKeys: [])
+        try Task.checkCancellation()
         commit(result)
         return result.items
     }
@@ -93,6 +94,7 @@ final class TVRecommendFeedFlowDataSource: FeedFlowDataSource {
                                                    startingPageIndex: nextPageIndex,
                                                    startingHasMore: hasMore,
                                                    seenItemKeys: seenItemKeys)
+        try Task.checkCancellation()
         commit(result)
         return result.items
     }
@@ -138,7 +140,7 @@ final class TVRecommendFeedFlowDataSource: FeedFlowDataSource {
                 Logger.debug("[TVRecommend] page=\(pageIndex) raw=\(pageItems.count) accepted=\(newItems.count) totalSeen=\(resolvedSeenItemKeys.count)")
             #endif
 
-            if pageItems.isEmpty || newItems.isEmpty {
+            if pageItems.isEmpty {
                 resolvedHasMore = false
             }
 

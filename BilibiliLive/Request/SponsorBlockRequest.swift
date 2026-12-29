@@ -18,7 +18,7 @@ enum SponsorBlockRequest {
         let videoDuration: Double
 
         var vaild: Bool {
-            segment.count == 2
+            segment.count == 2 && segment[0] >= 0 && segment[1].isFinite && segment[1] > segment[0]
         }
 
         var start: Double {
@@ -42,11 +42,11 @@ enum SponsorBlockRequest {
             let videoID: String
         }
 
-        let sha256 = SHA256.hash(data: bvid.data(using: .utf8)!)
+        let sha256 = SHA256.hash(data: Data(bvid.utf8))
             .map({ String(format: "%02x", $0) }).prefix(4).joined()
         let parameters = ["category": Category.sponsor.rawValue]
 
-        let request = AF.request(sponsorBlockAPI + sha256, parameters: parameters)
+        let request = RequestSessions.anonymous.request(sponsorBlockAPI + sha256, parameters: parameters)
             .serializingDecodable([Infos].self)
         do {
             let response = try await request.value

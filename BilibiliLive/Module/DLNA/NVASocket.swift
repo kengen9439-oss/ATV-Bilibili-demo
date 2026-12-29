@@ -22,25 +22,21 @@ public func nvasocket(
 
         let protocolSessionClosure: ((Socket) -> Void) = { socket in
             let session = NVASession(socket)
-            func read() throws {
+            didConnect?(session)
+            defer {
+                session.close()
+                didDisconnect?(session)
+            }
+            do {
                 while true {
                     let frame = try session.readFrame()
-                    if frame.paramCount == 0 {
-                        print("get pong")
-                    } else {
-                        if frame.isCommand {
-                            processor?(session, frame)
-                        }
+                    if frame.isCommand && frame.paramCount >= 2 {
+                        processor?(session, frame)
                     }
                 }
+            } catch {
+                Logger.debug("NVA connection ended")
             }
-            didConnect?(session)
-            do {
-                try read()
-            } catch let err {
-                Logger.warn("\(err)")
-            }
-            didDisconnect?(session)
         }
         let header = ["Session": connectSession,
                       "NvaVersion": "1",
@@ -53,13 +49,19 @@ public func nvasocket(
 
 public class NVASession: Hashable, Equatable {
     public static func == (lhs: NVASession, rhs: NVASession) -> Bool {
-        lhs.socket == rhs.socket
+        lhs === rhs
     }
 
-    var timer: Timer?
+    private enum FrameError: Error {
+        case malformed, closed
+    }
 
-    var currentVersion = 1
-    lazy var socketQueue = DispatchQueue(label: "nva-socket")
+    private let stateLock = NSLock()
+    private let socketQueue = DispatchQueue(label: "nva-socket")
+    private var currentVersion: UInt32 = 1
+    private var pendingWrites = 0
+    private var closed = false
+    private static let maxBodyLength = 1024 * 1024
 
     public struct NVAFrame {
         // e0
@@ -75,112 +77,140 @@ public class NVASession: Hashable, Equatable {
         var body: String = ""
     }
 
+    private func readUInt32() throws -> UInt32 {
+        let bytes = try socket.read(length: 4)
+        guard bytes.count == 4 else { throw FrameError.malformed }
+        return bytes.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+    }
+
+    private func readText(length: Int) throws -> String {
+        guard length <= Self.maxBodyLength else { throw FrameError.malformed }
+        guard length > 0 else { return "" }
+        let bytes = try socket.read(length: length)
+        guard bytes.count == length, let text = String(bytes: bytes, encoding: .utf8) else {
+            throw FrameError.malformed
+        }
+        return text
+    }
+
     func readFrame() throws -> NVAFrame {
         var frame = NVAFrame()
         let fst = try socket.read()
         frame.isCommand = fst == 0xe0
         frame.paramCount = try Int(socket.read())
-
-        let versions = try socket.read(length: 4)
-        let version = Data(versions).reversed().withUnsafeBytes({ $0.load(as: UInt32.self) })
+        let version = try readUInt32()
         frame.version = Int(version)
-        currentVersion = frame.version
+        guard frame.paramCount <= 3 else { throw FrameError.malformed }
 
-        if frame.paramCount == 0 {
-            // is ping
-            return frame
-        }
-        _ = try socket.read() // 0x01
-        frame.commandLength = try socket.read()
-        frame.command = try String(bytes: socket.read(length: Int(frame.commandLength)).reversed(), encoding: .utf8)!
-
-        if fst != 0xe0 || frame.paramCount == 1 {
-            Logger.debug("reply: \(frame.command)")
-            return frame
-        }
-
-        frame.actionLength = try socket.read()
-        frame.action = try String(bytes: socket.read(length: Int(frame.actionLength)), encoding: .utf8) ?? ""
-
-        if frame.paramCount == 3 {
-            let p3L = try socket.read(length: 4)
-            let part3Length = Data(p3L).reversed().withUnsafeBytes({ $0.load(as: UInt32.self) })
-            frame.bodyLength = part3Length
-            frame.body = try String(bytes: socket.read(length: Int(frame.bodyLength)), encoding: .utf8) ?? ""
+        if frame.paramCount > 0 {
+            if frame.isCommand {
+                _ = try socket.read() // command marker
+                frame.commandLength = try socket.read()
+                frame.command = try readText(length: Int(frame.commandLength))
+                if frame.paramCount >= 2 {
+                    frame.actionLength = try socket.read()
+                    frame.action = try readText(length: Int(frame.actionLength))
+                }
+            } else if fst != 0xc0 || frame.paramCount != 1 {
+                throw FrameError.malformed
+            }
+            // A reply carries a length-prefixed body only, without command/action.
+            if !frame.isCommand || frame.paramCount == 3 {
+                frame.bodyLength = try readUInt32()
+                frame.body = try readText(length: Int(frame.bodyLength))
+            }
         }
 
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        guard !closed else { throw FrameError.closed }
+        currentVersion = version
         return frame
     }
 
-    func writeData(_ data: Data) {
-        socketQueue.async { [weak self] in
-            try? self?.socket.writeData(data)
+    private func send(_ type: UInt8, count: UInt8, payload: Data = Data()) {
+        stateLock.lock()
+        guard !closed else {
+            stateLock.unlock()
+            return
         }
+        // A stalled peer must not keep accumulating playback updates.
+        guard pendingWrites < 64 else {
+            stateLock.unlock()
+            close()
+            return
+        }
+        pendingWrites += 1
+        currentVersion &+= 1
+        let sequence = currentVersion
+        socketQueue.async { [weak self] in
+            guard let self else { return }
+            self.stateLock.lock()
+            self.pendingWrites -= 1
+            let canWrite = !self.closed
+            self.stateLock.unlock()
+            guard canWrite else { return }
+            var data = Data([type, count])
+            data.append(contentsOf: sequence.toUInt8s)
+            data.append(payload)
+            do {
+                try self.socket.writeData(data)
+            } catch {
+                self.close()
+            }
+        }
+        stateLock.unlock()
     }
 
     func sendReply(content: [String: Any]) {
-        guard let str = try? JSON(content).rawData() else { return }
-        let length = UInt32(str.count)
-        var arr: [UInt8] = [0xc0, 0x01]
-        currentVersion += 1
-        arr.append(contentsOf: UInt32(currentVersion).toUInt8s)
-        arr.append(contentsOf: length.toUInt8s)
-        var data = Data(arr)
+        guard let str = try? JSON(content).rawData(), str.count <= Self.maxBodyLength else { return }
+        var data = Data(UInt32(str.count).toUInt8s)
         data.append(str)
-        writeData(data)
+        send(0xc0, count: 1, payload: data)
     }
 
     func sendPing() {
-        var arr: [UInt8] = [0xe4, 0x00]
-        currentVersion += 1
-        arr.append(contentsOf: UInt32(currentVersion).toUInt8s)
-        writeData(Data(arr))
+        send(0xe4, count: 0)
     }
 
     func sendCommand(action: String, content: [String: Any]) {
-        guard let str = try? JSON(content).rawData() else { return }
+        guard let str = try? JSON(content).rawData(), str.count <= Self.maxBodyLength,
+              let actionData = action.data(using: .ascii), let actionSize = UInt8(exactly: actionData.count) else { return }
         let length = UInt32(str.count)
-        var arr = Data([0xe0, 0x03])
-        currentVersion += 1
-        arr.append(contentsOf: UInt32(currentVersion).toUInt8s)
-        let command = "Command".data(using: .ascii)!
+        var arr = Data()
+        let command = Data("Command".utf8)
         arr.append(0x01)
         arr.append(UInt8(command.count))
         arr.append(command)
-        let actionData = action.data(using: .ascii)!
-        arr.append(UInt8(actionData.count))
+        arr.append(actionSize)
         arr.append(actionData)
 
         arr.append(contentsOf: length.toUInt8s)
         arr.append(str)
-        writeData(arr)
+        send(0xe0, count: 3, payload: arr)
     }
 
     func sendEmpty() {
-        var arr: [UInt8] = [0xc0, 0x00]
-        currentVersion += 1
-        arr.append(contentsOf: UInt32(currentVersion).toUInt8s)
-        writeData(Data(arr))
+        send(0xc0, count: 0)
     }
 
-    let socket: Socket
+    private let socket: Socket
 
     init(_ socket: Socket) {
         self.socket = socket
-//        DispatchQueue.main.async {
-//            self.timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
-//                print("send ping")
-//                self?.sendPing()
-//            }
-//        }
     }
 
-    deinit {
-        timer?.invalidate()
-        socket.close()
+    fileprivate func close() {
+        stateLock.lock()
+        let shouldClose = !closed
+        closed = true
+        stateLock.unlock()
+        if shouldClose { socket.close() }
     }
+
+    deinit { close() }
 
     public func hash(into hasher: inout Hasher) {
-        hasher.combine(socket)
+        hasher.combine(ObjectIdentifier(self))
     }
 }

@@ -95,7 +95,11 @@ class BLTabBarViewController: UITabBarController, UITabBarControllerDelegate {
     private func reloadTabs(animated: Bool) {
         let previousPage = selectedViewController?.tabBarItem.accessibilityIdentifier
         let pages = Settings.tabBarPages
-        let controllers = pages.map { controller(for: $0) }
+        let previous = viewControllers ?? []
+        if previous.map({ $0.tabBarItem.accessibilityIdentifier }) == pages.map({ Optional($0.rawValue) }) { return }
+        let controllers = pages.map { page in
+            previous.first { $0.tabBarItem.accessibilityIdentifier == page.rawValue } ?? controller(for: page)
+        }
 
         setViewControllers(controllers, animated: animated)
 

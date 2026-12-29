@@ -32,10 +32,17 @@ class DanmakuTextCellModel: DanmakuCellModel, Equatable {
     var isPause = false
 
     func calculateSize() {
+        // Live and VOD share the same bitmap renderer. Reject oversized input
+        // before shaping text and skip cells that would need huge backing stores.
+        guard !text.isEmpty, text.utf8.count <= 4096 else {
+            size = .zero
+            return
+        }
         let limit = CGSize(width: CGFloat.greatestFiniteMagnitude, height: ceil(font.lineHeight * 1.5))
         let rect = NSString(string: text).boundingRect(with: limit, options: [.usesFontLeading, .usesLineFragmentOrigin],
                                                       attributes: [.font: font], context: nil)
-        size = CGSize(width: ceil(rect.width) + 6, height: ceil(max(rect.height, font.lineHeight)) + 4)
+        let measured = CGSize(width: ceil(rect.width) + 6, height: ceil(max(rect.height, font.lineHeight)) + 4)
+        size = measured.width <= 8192 && measured.height <= 512 ? measured : .zero
     }
 
     static func == (lhs: DanmakuTextCellModel, rhs: DanmakuTextCellModel) -> Bool {

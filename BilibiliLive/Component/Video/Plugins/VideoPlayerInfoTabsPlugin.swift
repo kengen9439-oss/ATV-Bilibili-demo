@@ -464,7 +464,15 @@ final class VideoPlayerCommentsInfoViewController: UIViewController {
             updateState()
             return
         }
-        WebRequest.requestReplys(aid: aid) { [weak self] replys in
+        hasLoaded = false
+        updateState()
+        WebRequest.requestReplys(aid: aid, onFailure: { [weak self] in
+            guard let self else { return }
+            self.hasRequestedReplies = false
+            self.hasLoaded = true
+            self.updateState()
+            self.statusLabel.text = "评论加载失败"
+        }) { [weak self] replys in
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.hasLoaded = true

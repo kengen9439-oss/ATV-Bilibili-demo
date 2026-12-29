@@ -117,7 +117,7 @@ class BiliBiliUpnpDMR: NSObject {
         httpServer.post["/AVTransport/action"] = {
             req in
             let str = String(data: Data(req.body), encoding: .utf8) ?? ""
-            Logger.debug("handle AVTransport.xml \(str)")
+            Logger.debug("handle AVTransport.xml")
             return HttpResponse.ok(.text(str))
         }
 
@@ -156,6 +156,7 @@ class BiliBiliUpnpDMR: NSObject {
 
     @objc func willEnterForeground() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            guard UIApplication.shared.applicationState != .background else { return }
             self.startIfNeed()
         }
     }
@@ -202,13 +203,14 @@ class BiliBiliUpnpDMR: NSObject {
             var ptr = ifaddr
             while ptr != nil {
                 defer { ptr = ptr?.pointee.ifa_next }
-                guard let interface = ptr?.pointee else { return "" }
-                let addrFamily = interface.ifa_addr.pointee.sa_family
+                guard let interface = ptr?.pointee, let addr = interface.ifa_addr else { continue }
+                let addrFamily = addr.pointee.sa_family
                 if addrFamily == UInt8(AF_INET) {
                     let name = String(cString: interface.ifa_name)
                     if name == "en0" || name == "en1" || name == "en2" || name == "en3" || name == "en4" {
                         var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-                        getnameinfo(interface.ifa_addr, socklen_t(interface.ifa_addr.pointee.sa_len), &hostname, socklen_t(hostname.count), nil, socklen_t(0), NI_NUMERICHOST)
+                        guard getnameinfo(addr, socklen_t(addr.pointee.sa_len), &hostname, socklen_t(hostname.count),
+                                          nil, 0, NI_NUMERICHOST) == 0 else { continue }
                         address = String(cString: hostname)
                         if name == "en0" {
                             break
@@ -269,7 +271,7 @@ class BiliBiliUpnpDMR: NSObject {
         return formatter.string(from: Date())
     }
 
-    func handleEvent(frame: NVASession.NVAFrame, session: NVASession) {
+    @MainActor func handleEvent(frame: NVASession.NVAFrame, session: NVASession) {
         let topMost = UIViewController.topMostViewController()
         switch frame.action {
         case "GetVolume":
@@ -301,7 +303,7 @@ class BiliBiliUpnpDMR: NSObject {
                   let extStr = URLComponents(string: url.absoluteString)?.queryItems?
                   .first(where: { $0.name == "nva_ext" })?.value
             else {
-                Logger.warn("get play url: \(frame.body)")
+                Logger.warn("Invalid PlayUrl metadata")
                 return
             }
             let ext = JSON(parseJSON: extStr)
@@ -312,7 +314,7 @@ class BiliBiliUpnpDMR: NSObject {
         }
     }
 
-    func handlePlay(json: JSON) {
+    @MainActor func handlePlay(json: JSON) {
         let roomId = json["roomId"].stringValue
         if roomId.count > 0, let room = Int(roomId), room > 0 {
             playLive(roomID: room)
@@ -360,16 +362,22 @@ class BiliBiliUpnpDMR: NSObject {
 }
 
 extension BiliBiliUpnpDMR {
-    func playLive(roomID: Int) {
+    @MainActor func playLive(roomID: Int) {
+        guard let presenter = UIViewController.topMostViewController(),
+              presenter.viewIfLoaded?.window != nil, !presenter.isBeingDismissed,
+              !presenter.isBeingPresented, presenter.presentedViewController == nil else { return }
         let player = LivePlayerViewController()
         player.room = LiveRoom(title: "", room_id: roomID, uname: "", area_v2_name: "", keyframe: nil, face: nil, cover_from_user: nil)
-        UIViewController.topMostViewController().present(player, animated: true)
+        presenter.present(player, animated: true)
     }
 
-    func playVideo(json: JSON) {
+    @MainActor func playVideo(json: JSON) {
         let aid = json["aid"].intValue
         let cid = json["cid"].intValue
         let epid = json["epid"].intValue
+        guard aid > 0 || epid > 0, let root = AppDelegate.shared.window?.rootViewController,
+              let topMost = UIViewController.topMostViewController(), topMost.viewIfLoaded?.window != nil,
+              !topMost.isBeingDismissed, !topMost.isBeingPresented else { return }
 
         let player: VideoDetailViewController
         if epid > 0 {
@@ -377,10 +385,11 @@ extension BiliBiliUpnpDMR {
         } else {
             player = VideoDetailViewController.create(aid: aid, cid: cid)
         }
-        let topMost = UIViewController.topMostViewController()
-        if let _ = AppDelegate.shared.window!.rootViewController?.presentedViewController {
-            AppDelegate.shared.window!.rootViewController?.dismiss(animated: false) {
-                player.present(from: UIViewController.topMostViewController(), direatlyEnterVideo: true)
+        if root.presentedViewController != nil {
+            root.dismiss(animated: false) { [weak root] in
+                guard let root, root === AppDelegate.shared.window?.rootViewController,
+                      let presenter = UIViewController.topMostViewController(), presenter.viewIfLoaded?.window != nil else { return }
+                player.present(from: presenter, direatlyEnterVideo: true)
             }
         } else {
             player.present(from: topMost, direatlyEnterVideo: true)

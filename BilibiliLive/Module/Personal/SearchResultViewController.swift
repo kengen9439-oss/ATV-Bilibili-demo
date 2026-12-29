@@ -5,14 +5,12 @@
 //  Created by whw on 2022/11/2.
 //
 
-import Combine
-import Kingfisher
+import SnapKit
 import UIKit
 
 class SearchResultViewController: UIViewController {
     var collectionView: UICollectionView!
     var dataSource: UICollectionViewDiffableDataSource<SearchList, Item>!
-    var currentSnapshot: NSDiffableDataSourceSnapshot<SearchList, Item>!
     static let titleElementKind = "titleElementKind"
 
     enum Item: Hashable {
@@ -22,12 +20,19 @@ class SearchResultViewController: UIViewController {
         case liveRoom(SearchLiveResult.Result.LiveRoom)
     }
 
-    @Published var searchText: String = ""
-    var cancellable: Cancellable?
+    private var searchText: String?
+    private enum SearchResponse {
+        case primary(SearchResult?)
+        case live(SearchLiveResult?)
+    }
+    private var searchTask: Task<Void, Never>?
     private let suggestDelayWork = DelayWork(delay: 1.0, noDelayForFirstTask: true)
-    private var showHistorySuggest = false
     private let hotSuggestLimit = 6
     private var hotSuggestsCache: [SuggestEntry] = []
+
+    deinit {
+        searchTask?.cancel()
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -44,34 +49,55 @@ class SearchResultViewController: UIViewController {
         }
         configureDataSource()
 
-        cancellable = $searchText
-            .filter({ $0.count > 0 })
-            .debounce(for: 1.5, scheduler: RunLoop.main)
-            .removeDuplicates()
-            .sink { [weak self] key in
-                guard let self else { return }
-                Task { @MainActor in
-                    await self.performSearch(key: key)
+        if let searchText { scheduleSearch(key: searchText) }
+    }
+
+    private func scheduleSearch(key: String) {
+        searchTask?.cancel()
+        collectionView.backgroundView = nil
+        if dataSource.snapshot().numberOfItems > 0 {
+            dataSource.apply(NSDiffableDataSourceSnapshot<SearchList, Item>(), animatingDifferences: false)
+        }
+        guard !key.isEmpty else { return }
+        searchTask = Task { [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: 1_500_000_000)
+            } catch { return }
+            await withTaskGroup(of: SearchResponse.self) { group in
+                group.addTask { .primary(try? await WebRequest.requestSearchResult(key: key)) }
+                group.addTask { .live(try? await WebRequest.requestSearchLiveResult(key: key)) }
+                var primary: SearchResult?
+                var live: SearchLiveResult?
+                var received = 0
+                for await response in group {
+                    guard !Task.isCancelled, let self, self.searchText == key else {
+                        group.cancelAll()
+                        return
+                    }
+                    switch response {
+                    case let .primary(value): primary = value
+                    case let .live(value): live = value
+                    }
+                    received += 1
+                    self.updateSnapshot(searchResult: primary, liveResult: live, isFinal: received == 2)
                 }
             }
+        }
     }
 
     @MainActor
-    private func performSearch(key: String) async {
-        // 使用 async let 并行请求
-        async let searchResultTask = WebRequest.requestSearchResult(key: key)
-        async let liveResultTask = WebRequest.requestSearchLiveResult(key: key)
-
-        let searchResult = try? await searchResultTask
-        let liveResult = try? await liveResultTask
-
-        updateSnapshot(searchResult: searchResult, liveResult: liveResult)
-    }
-
-    @MainActor
-    private func updateSnapshot(searchResult: SearchResult?, liveResult: SearchLiveResult?) {
-        currentSnapshot.deleteAllItems()
-        dataSource.apply(currentSnapshot)
+    private func updateSnapshot(searchResult: SearchResult?, liveResult: SearchLiveResult?, isFinal: Bool) {
+        var currentSnapshot = NSDiffableDataSourceSnapshot<SearchList, Item>()
+        let previous = dataSource.snapshot().sectionIdentifiers
+        var seen = Set<Item>()
+        func append(_ items: [Item], to section: SearchList) {
+            let additions = items.filter { seen.insert($0).inserted }
+            guard !additions.isEmpty else { return }
+            let target = previous.first { $0.title == section.title } ?? section
+            let existing = currentSnapshot.sectionIdentifiers.first { $0.title == section.title }
+            if existing == nil { currentSnapshot.appendSections([target]) }
+            currentSnapshot.appendItems(additions, toSection: existing ?? target)
+        }
 
         let defaultHeight = NSCollectionLayoutDimension.fractionalWidth(Settings.displayStyle == .large ? 0.26 : 0.2)
 
@@ -81,20 +107,16 @@ class SearchResultViewController: UIViewController {
                 switch section {
                 case let .video(data):
                     let list = SearchList(title: "视频", height: defaultHeight, scrollingBehavior: .continuous)
-                    currentSnapshot.appendSections([list])
-                    currentSnapshot.appendItems(data.map { .video($0) }, toSection: list)
+                    append(data.map { .video($0) }, to: list)
                 case let .bangumi(data):
                     let list = SearchList(title: "番剧", height: defaultHeight, scrollingBehavior: .continuous)
-                    currentSnapshot.appendSections([list])
-                    currentSnapshot.appendItems(data.map { .bangumi($0) }, toSection: list)
+                    append(data.map { .bangumi($0) }, to: list)
                 case let .movie(data):
                     let list = SearchList(title: "影视", height: defaultHeight, scrollingBehavior: .none)
-                    currentSnapshot.appendSections([list])
-                    currentSnapshot.appendItems(data.map { .bangumi($0) }, toSection: list)
+                    append(data.map { .bangumi($0) }, to: list)
                 case let .user(data):
                     let list = SearchList(title: "用户", height: .estimated(140), scrollingBehavior: .continuous)
-                    currentSnapshot.appendSections([list])
-                    currentSnapshot.appendItems(data.map { .user($0) }, toSection: list)
+                    append(data.map { .user($0) }, to: list)
                 case .none:
                     break
                 }
@@ -104,19 +126,28 @@ class SearchResultViewController: UIViewController {
         // 添加直播搜索结果
         if let liveResult, let liveRooms = liveResult.result.live_room, !liveRooms.isEmpty {
             let list = SearchList(title: "直播", height: defaultHeight, scrollingBehavior: .continuous)
-            currentSnapshot.appendSections([list])
-            currentSnapshot.appendItems(liveRooms.map { .liveRoom($0) }, toSection: list)
+            append(liveRooms.map { .liveRoom($0) }, to: list)
         }
 
-        dataSource.apply(currentSnapshot)
+        if currentSnapshot.numberOfItems == 0 {
+            guard isFinal else { return }
+            let label = UILabel()
+            label.textColor = BLTheme.textSecondary
+            label.textAlignment = .center
+            label.text = searchResult == nil && liveResult == nil ? "搜索失败，请稍后重试" : "暂无搜索结果"
+            collectionView.backgroundView = label
+        }
+        dataSource.apply(currentSnapshot, animatingDifferences: false)
     }
 }
 
 extension SearchResultViewController {
     private func createLayout() -> UICollectionViewLayout {
-        let sectionProvider = { [self]
+        let sectionProvider = { [weak self]
             (sectionIndex: Int, layoutEnvironment: NSCollectionLayoutEnvironment) -> NSCollectionLayoutSection? in
-                let sectionIdentifier = dataSource.snapshot().sectionIdentifiers[sectionIndex]
+                guard let sections = self?.dataSource?.snapshot().sectionIdentifiers,
+                      sections.indices.contains(sectionIndex) else { return nil }
+                let sectionIdentifier = sections[sectionIndex]
 
                 let section: NSCollectionLayoutSection
                 if sectionIdentifier.scrollingBehavior == .none {
@@ -172,7 +203,7 @@ extension SearchResultViewController {
         let userCell = UICollectionView.CellRegistration<UpCell, SearchResult.User> {
             $0.nameLabel.text = $2.uname
             $0.despLabel.text = $2.usign
-            $0.imageView.kf.setImage(with: $2.upic.addSchemeIfNeed(), options: [.processor(DownsamplingImageProcessor(size: CGSize(width: 80, height: 80))), .processor(RoundCornerImageProcessor(radius: .widthFraction(0.5))), .cacheSerializer(FormatIndicatedCacheSerializer.png)])
+            $0.setAvatar($2.upic.addSchemeIfNeed())
         }
         dataSource = UICollectionViewDiffableDataSource<SearchList, Item>(collectionView: collectionView) {
             collectionView, indexPath, item in
@@ -189,38 +220,38 @@ extension SearchResultViewController {
         }
 
         let supplementaryRegistration = UICollectionView.SupplementaryRegistration<TitleSupplementaryView>(elementKind: FavoriteViewController.titleElementKind) {
-            supplementaryView, string, indexPath in
-            if let snapshot = self.currentSnapshot {
-                let videoCategory = snapshot.sectionIdentifiers[indexPath.section]
-                supplementaryView.label.text = videoCategory.title
-            }
+            [weak self] supplementaryView, _, indexPath in
+            let sections = self?.dataSource?.snapshot().sectionIdentifiers ?? []
+            supplementaryView.label.text = sections.indices.contains(indexPath.section) ? sections[indexPath.section].title : nil
         }
 
         dataSource.supplementaryViewProvider = { view, kind, index in
-            return self.collectionView.dequeueConfiguredReusableSupplementary(
+            return view.dequeueConfiguredReusableSupplementary(
                 using: supplementaryRegistration, for: index
             )
         }
-
-        currentSnapshot = NSDiffableDataSourceSnapshot<SearchList, Item>()
     }
 }
 
 extension SearchResultViewController: UICollectionViewDelegate {
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        guard let data = dataSource.itemIdentifier(for: indexPath) else { return }
+        guard presentedViewController == nil, let data = dataSource.itemIdentifier(for: indexPath) else { return }
         switch data {
         case let .video(data):
+            guard data.aid > 0 else { return }
             let detailVC = VideoDetailViewController.create(aid: data.aid, cid: 0)
             detailVC.present(from: self)
         case let .bangumi(data):
+            guard data.season_id > 0 else { return }
             let detailVC = VideoDetailViewController.create(seasonId: data.season_id)
             detailVC.present(from: self)
         case let .user(data):
+            guard data.mid > 0 else { return }
             let upSpaceVC = UpSpaceViewController()
             upSpaceVC.mid = data.mid
             present(upSpaceVC, animated: true)
         case let .liveRoom(data):
+            guard data.roomid > 0 else { return }
             let playerVC = LivePlayerViewController()
             let room = LiveRoom(
                 title: data.title,
@@ -237,7 +268,8 @@ extension SearchResultViewController: UICollectionViewDelegate {
     }
 
     func indexPathForPreferredFocusedView(in collectionView: UICollectionView) -> IndexPath? {
-        if let section = currentSnapshot.sectionIdentifiers.first, currentSnapshot.numberOfItems(inSection: section) > 0 {
+        if let currentSnapshot = dataSource?.snapshot(), let section = currentSnapshot.sectionIdentifiers.first,
+           currentSnapshot.numberOfItems(inSection: section) > 0 {
             return IndexPath(item: 0, section: 0)
         }
         return nil
@@ -245,7 +277,8 @@ extension SearchResultViewController: UICollectionViewDelegate {
 
     func collectionView(_ collectionView: UICollectionView, didUpdateFocusIn context: UICollectionViewFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
         // 从搜索框进入结果查看时，认为本搜索词是用户想要的，保存搜索历史
-        if context.previouslyFocusedIndexPath == nil && context.nextFocusedIndexPath != nil {
+        if context.previouslyFocusedIndexPath == nil, context.nextFocusedIndexPath != nil,
+           let searchText, !searchText.isEmpty {
             Settings.addHistory(searchText)
         }
     }
@@ -253,39 +286,30 @@ extension SearchResultViewController: UICollectionViewDelegate {
 
 extension SearchResultViewController: UISearchResultsUpdating {
     func updateSearchResults(for searchController: UISearchController) {
-        guard searchController.searchBar.text != "清空历史" else { return }
-        if let text = searchController.searchBar.text {
-            searchText = text
-        }
-
-        if let text = searchController.searchBar.text, !text.isEmpty {
-            showHistorySuggest = false
-            suggestDelayWork.submit {
-                let result = try await WebRequest.requestSuggest(key: text)
-                searchController.searchSuggestions = result.result.tag.map {
+        let text = searchController.searchBar.text ?? ""
+        guard text != "清空历史", text != searchText else { return }
+        searchText = text
+        if isViewLoaded, dataSource != nil { scheduleSearch(key: text) }
+        if !text.isEmpty {
+            suggestDelayWork.submit { [weak self, weak searchController] in
+                let result = try? await WebRequest.requestSuggest(key: text)
+                guard !Task.isCancelled, self?.searchText == text else { return }
+                searchController?.searchSuggestions = (result?.result.tag ?? []).map {
                     SuggestEntry(title: $0.term, iconImage: UIImage(systemName: "magnifyingglass"))
                 }
             }
         } else {
             suggestDelayWork.cancel()
-            // 添加showHistorySuggest判断避免可能重复执行
-            if !showHistorySuggest {
-                showHistorySuggest = true
-                // 清空搜索词后优先显示热搜词，失败时回退到历史搜索词
-                suggestDelayWork.submit { [weak self] in
-                    guard let self else { return }
-                    if !self.hotSuggestsCache.isEmpty {
-                        searchController.searchSuggestions = self.buildSuggestions(hotSuggests: self.hotSuggestsCache)
-                        return
-                    }
-                    do {
-                        let hotSuggests = try await self.fetchHotSuggestions()
-                        self.hotSuggestsCache = hotSuggests
-                        searchController.searchSuggestions = self.buildSuggestions(hotSuggests: hotSuggests)
-                    } catch {
-                        searchController.searchSuggestions = self.buildHistorySuggestions()
-                    }
+            searchController.searchSuggestions = buildSuggestions(hotSuggests: hotSuggestsCache)
+            guard hotSuggestsCache.isEmpty else { return }
+            let limit = hotSuggestLimit
+            suggestDelayWork.submit { [weak self, weak searchController] in
+                let result = try await WebRequest.requestSearchHotMobile(limit: limit)
+                guard let self, !Task.isCancelled, self.searchText == text else { return }
+                self.hotSuggestsCache = result.list.map {
+                    SuggestEntry(title: $0.show_name, iconImage: UIImage(systemName: "flame"))
                 }
+                searchController?.searchSuggestions = self.buildSuggestions(hotSuggests: self.hotSuggestsCache)
             }
         }
     }
@@ -296,7 +320,7 @@ extension SearchResultViewController: UISearchResultsUpdating {
             Settings.clearHistory()
             searchController.searchSuggestions = []
             searchController.searchBar.text = nil
-            showHistorySuggest = false
+            searchText = nil
             updateSearchResults(for: searchController)
         } else if let text = searchController.searchBar.text {
             Settings.addHistory(text)
@@ -305,13 +329,6 @@ extension SearchResultViewController: UISearchResultsUpdating {
 }
 
 private extension SearchResultViewController {
-    func fetchHotSuggestions() async throws -> [SuggestEntry] {
-        let result = try await WebRequest.requestSearchHotMobile(limit: hotSuggestLimit)
-        return result.list.map {
-            SuggestEntry(title: $0.show_name, iconImage: UIImage(systemName: "flame"))
-        }
-    }
-
     func buildSuggestions(hotSuggests: [SuggestEntry]) -> [SuggestEntry] {
         buildHistorySuggestions() + hotSuggests
     }
@@ -422,7 +439,6 @@ struct SearchResult: Decodable, Hashable {
                 video.indices.forEach({ video[$0].title = video[$0].title.removingHTMLTags() })
                 // 过滤只保留视频类型，去掉直播和课堂等类型
                 video = video.filter { $0.type == "video" }
-                video = Array(Set(video))
                 self = .video(video)
             case .media_bangumi:
                 var bangumi = try container.decode([Bangumi].self, forKey: .data)
@@ -431,7 +447,6 @@ struct SearchResult: Decodable, Hashable {
                     break
                 }
                 bangumi.indices.forEach({ bangumi[$0].title = bangumi[$0].title.removingHTMLTags() })
-                bangumi = Array(Set(bangumi))
                 self = .bangumi(bangumi)
             case .media_ft:
                 var bangumi = try container.decode([Bangumi].self, forKey: .data)
@@ -440,15 +455,13 @@ struct SearchResult: Decodable, Hashable {
                     break
                 }
                 bangumi.indices.forEach({ bangumi[$0].title = bangumi[$0].title.removingHTMLTags() })
-                bangumi = Array(Set(bangumi))
                 self = .movie(bangumi)
             case .bili_user:
-                var user = try container.decode([User].self, forKey: .data)
+                let user = try container.decode([User].self, forKey: .data)
                 if user.count == 0 {
                     self = .none
                     break
                 }
-                user = Array(Set(user))
                 self = .user(user)
             case .none:
                 self = .none

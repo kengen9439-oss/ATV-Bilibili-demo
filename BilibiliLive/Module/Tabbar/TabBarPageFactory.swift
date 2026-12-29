@@ -7,6 +7,7 @@
 
 import UIKit
 
+@MainActor
 class TabBarPageVCFactory {
     static func createVC(for page: TabBarPage) -> UIViewController {
         let vc: UIViewController

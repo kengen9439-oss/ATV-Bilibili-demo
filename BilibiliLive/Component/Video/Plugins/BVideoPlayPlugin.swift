@@ -47,6 +47,7 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
     private var recoveryStage: RecoveryStage = .initial
     private var hdrRecoveryNotes = [String]()
     private var didManuallyApplyDisplayCriteria = false
+    private var installedDisplayCriteria: AVDisplayCriteria?
     private var displayMatchDebugStatus = ""
     private var isShowingTransientToast = false
     // 记录最近一次实际用于加载的 maxQuality/streamIndex，host 切换时原样复用，
@@ -581,7 +582,7 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
     {
         guard reportWatchHistory, let player, playData.cid > 0 else { return }
         let sec = player.currentTime().seconds
-        guard sec.isFinite, sec >= 3 else { return }
+        guard sec.isFinite, sec >= 3, sec < Double(Int.max) else { return }
         let intSec = Int(sec.rounded(.down))
         let duration = playData.videoPlayURLInfo.dash.duration
         if lastPersistedSecond < 0 || abs(intSec - lastPersistedSecond) >= minPersistDelta {
@@ -946,18 +947,10 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         preparingHost = nil
         let delegate = prepared.delegate
         let asset = prepared.asset
-        lastMaxQuality = maxQuality
-        lastStreamIndex = streamIndex
-        lastStalls = 0
-        lastDroppedFrames = 0
-        playerDelegate = delegate
         if delegate.isHDR {
             // Do not charge the HDMI mode switch against the network deadline.
-            startStartupWatchdog(generation: generation, preparing: true)
+            startStartupWatchdog(generation: generation, preparing: true, preparingHDR: true)
         }
-        // 以实际传输模式为准：代理启动失败时播放列表已回退直连 URI，
-        // 此时不得按加速处理（否则卡顿会被误送入加速恢复流程）。
-        transportMode = delegate.effectiveTransportMode
 
         if delegate.isHDR && shouldApplyContentMatch(delegate: delegate) {
             playerVC.appliesPreferredDisplayCriteriaAutomatically = false
@@ -971,7 +964,18 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
             }
         }
 
-        await prepare(toPlay: asset, generation: generation)
+        // AVAssetResourceLoader retains its delegate weakly. Keep the installed
+        // one alive until the HDMI switch completes and this load still owns the player.
+        await preSwitchHDRDisplayIfNeeded(asset: asset, delegate: delegate, playerVC: playerVC, generation: generation)
+        _ = try ensureActiveLoad(generation)
+        installedDisplayCriteria = didManuallyApplyDisplayCriteria ? resolveDisplayManager()?.preferredDisplayCriteria : nil
+        lastMaxQuality = maxQuality
+        lastStreamIndex = streamIndex
+        lastStalls = 0
+        lastDroppedFrames = 0
+        playerDelegate = delegate
+        transportMode = delegate.effectiveTransportMode
+        prepare(toPlay: asset, generation: generation)
     }
 
     @MainActor
@@ -1074,6 +1078,11 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         if hasStartedCurrentLoad, player.currentItem?.status == .readyToPlay {
             // Preparation failed before installation. The original player,
             // delegate and stream selection are still valid.
+            startupWatchdogTask?.cancel()
+            if didManuallyApplyDisplayCriteria || installedDisplayCriteria != nil {
+                resolveDisplayManager()?.preferredDisplayCriteria = installedDisplayCriteria
+                didManuallyApplyDisplayCriteria = installedDisplayCriteria != nil
+            }
             installedGeneration = generation
             let streams = playData.videoPlayURLInfo.dash.video
             onCompatibilityFallback?(lastStreamIndex ?? primaryStream.flatMap { streams.firstIndex(of: $0) })
@@ -1122,8 +1131,9 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
 
     private func makeHDRDisplayCriteria(delegate: BilibiliVideoResourceLoaderDelegate) -> AVDisplayCriteria? {
         if #available(tvOS 17.0, *) {
-            let width = Int32(delegate.primaryVideoWidth > 0 ? delegate.primaryVideoWidth : 3840)
-            let height = Int32(delegate.primaryVideoHeight > 0 ? delegate.primaryVideoHeight : 2160)
+            guard let width = Int32(exactly: delegate.primaryVideoWidth > 0 ? delegate.primaryVideoWidth : 3840),
+                  let height = Int32(exactly: delegate.primaryVideoHeight > 0 ? delegate.primaryVideoHeight : 2160)
+            else { return nil }
             let transfer: CFString = (delegate.primaryHDRTransfer == 18)
                 ? kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG
                 : kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ
@@ -1215,18 +1225,11 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
     }
 
     @MainActor
-    func prepare(toPlay asset: AVURLAsset, generation: Int) async {
+    private func prepare(toPlay asset: AVURLAsset, generation: Int) {
         guard loadGeneration == generation,
               !Task.isCancelled,
               let playerVC
         else { return }
-        if let delegate = playerDelegate {
-            await preSwitchHDRDisplayIfNeeded(asset: asset,
-                                              delegate: delegate,
-                                              playerVC: playerVC,
-                                              generation: generation)
-            guard loadGeneration == generation, !Task.isCancelled else { return }
-        }
         let playerItem = AVPlayerItem(asset: asset)
 
         // 设置 preferredPeakBitRate 为一个很高的值，让 AVPlayer 优先选择高码率流

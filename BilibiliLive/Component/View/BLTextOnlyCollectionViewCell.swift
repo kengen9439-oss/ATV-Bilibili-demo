@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import SnapKit
 import UIKit
 
 class BLTextOnlyCollectionViewCell: BLMotionCollectionViewCell {
@@ -46,6 +47,15 @@ class BLTextOnlyCollectionViewCell: BLMotionCollectionViewCell {
         layer.shadowOffset = CGSize(width: 0, height: 10)
         layer.shadowRadius = 18
         layer.shadowOpacity = 0
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        guard !isFocused else { return }
+        selectedWhiteView.isHidden = true
+        titleLabel.textColor = BLTheme.textPrimary
+        effectView.layer.borderWidth = 1
+        effectView.layer.borderColor = BLTheme.glassRim.cgColor
     }
 
     override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {

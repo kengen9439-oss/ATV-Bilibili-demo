@@ -21,6 +21,9 @@ final class AccountManager {
     private let accountsKey = "app.multiple.accounts"
     private let activeKey = "app.multiple.accounts.active"
     private let storage = UserDefaults.standard
+    // Request builders read the active account off the main thread. Mutations
+    // can call other account operations (e.g. removal activates the next MID).
+    private let lock = NSRecursiveLock()
 
     private var storedAccounts: [Account] = []
     private var activeMID: Int?
@@ -32,10 +35,14 @@ final class AccountManager {
     // MARK: - Public
 
     var accounts: [Account] {
-        storedAccounts.sorted(by: { $0.lastActiveAt > $1.lastActiveAt })
+        lock.lock()
+        defer { lock.unlock() }
+        return storedAccounts.sorted(by: { $0.lastActiveAt > $1.lastActiveAt })
     }
 
     var activeAccount: Account? {
+        lock.lock()
+        defer { lock.unlock() }
         guard let activeMID else { return nil }
         return storedAccounts.first(where: { $0.profile.mid == activeMID })
     }
@@ -43,6 +50,8 @@ final class AccountManager {
     var isLoggedIn: Bool { activeAccount != nil }
 
     func bootstrap() {
+        lock.lock()
+        defer { lock.unlock() }
         if activeAccount == nil, let first = storedAccounts.sorted(by: { $0.lastActiveAt > $1.lastActiveAt }).first {
             activeMID = first.profile.mid
             persistActiveMID()
@@ -50,39 +59,19 @@ final class AccountManager {
         applyActiveAccountCookies()
     }
 
-    func registerAccount(token: LoginToken, cookies: [HTTPCookie], completion: @escaping (Account) -> Void) {
-        let storedCookies = cookies.map(StoredCookie.init)
-        fetchProfile(using: token) { [weak self] result in
-            DispatchQueue.main.async {
-                guard let self else { return }
-                let profile: Profile
-                switch result {
-                case let .success(json):
-                    profile = Profile(mid: json["mid"].intValue,
-                                      username: json["uname"].stringValue,
-                                      avatar: json["face"].stringValue)
-                case .failure:
-                    profile = Profile(mid: token.mid,
-                                      username: "UID \(token.mid)",
-                                      avatar: "")
-                }
-                var newAccount = Account(token: token,
-                                         profile: profile,
-                                         cookies: storedCookies,
-                                         lastActiveAt: Date())
-                self.upsert(account: newAccount)
-                self.setActiveAccount(mid: newAccount.profile.mid, applyingCookies: false, notify: false)
-                self.updateAccount(mid: newAccount.profile.mid) { account in
-                    account.cookies = storedCookies
-                    account.lastActiveAt = Date()
-                    newAccount = account
-                }
-                self.applyActiveAccountCookies()
-                self.persistAll()
-                self.notifyChange()
-                completion(newAccount)
-            }
-        }
+    func registerAccount(token: LoginToken, cookies: [HTTPCookie]) {
+        // QR validation already identified the account. Optional profile and
+        // homepage requests must not hold the login screen open.
+        lock.lock()
+        let profile = storedAccounts.first { $0.profile.mid == token.mid }?.profile
+            ?? Profile(mid: token.mid, username: "UID \(token.mid)", avatar: "")
+        upsert(account: Account(token: token, profile: profile, cookies: cookies.map(StoredCookie.init), lastActiveAt: Date()))
+        activeMID = token.mid
+        applyActiveAccountCookies()
+        persistAll()
+        lock.unlock()
+        notifyChange()
+        refreshActiveAccountProfile()
     }
 
     func setActiveAccount(_ account: Account) {
@@ -90,6 +79,8 @@ final class AccountManager {
     }
 
     func setActiveAccount(mid: Int, applyingCookies: Bool = true, notify: Bool = true) {
+        lock.lock()
+        defer { lock.unlock() }
         guard storedAccounts.contains(where: { $0.profile.mid == mid }) else { return }
         activeMID = mid
         persistActiveMID()
@@ -106,7 +97,9 @@ final class AccountManager {
     }
 
     func updateActiveAccount(token: LoginToken, cookies: [HTTPCookie]? = nil) {
-        guard let mid = activeAccount?.profile.mid else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        guard let mid = activeAccount?.profile.mid, mid == token.mid else { return }
         updateAccount(mid: mid) { account in
             account.token = token
             account.lastActiveAt = Date()
@@ -119,6 +112,8 @@ final class AccountManager {
     }
 
     func updateActiveProfile(username: String, avatar: String) {
+        lock.lock()
+        defer { lock.unlock() }
         guard let mid = activeAccount?.profile.mid else { return }
         updateAccount(mid: mid) { account in
             account.profile.username = username
@@ -129,11 +124,13 @@ final class AccountManager {
     }
 
     func refreshActiveAccountProfile() {
-        fetchProfile { [weak self] result in
+        guard let token = activeAccount?.token else { return }
+        WebRequest.requestLoginInfo { [weak self] result in
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, self.activeAccount?.token == token else { return }
                 switch result {
                 case let .success(json):
+                    guard json["mid"].intValue == token.mid else { return }
                     self.updateActiveProfile(username: json["uname"].stringValue,
                                              avatar: json["face"].stringValue)
                 case .failure:
@@ -144,6 +141,8 @@ final class AccountManager {
     }
 
     func syncActiveAccountCookies() {
+        lock.lock()
+        defer { lock.unlock() }
         guard let mid = activeAccount?.profile.mid else { return }
         let cookies = CookieHandler.shared.currentStoredCookies()
         updateAccount(mid: mid) { account in
@@ -154,6 +153,8 @@ final class AccountManager {
 
     @discardableResult
     func removeAccount(_ account: Account) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
         storedAccounts.removeAll(where: { $0.profile.mid == account.profile.mid })
         persistAccounts()
         let removedActive = activeMID == account.profile.mid
@@ -173,6 +174,8 @@ final class AccountManager {
     }
 
     func removeAllAccounts() {
+        lock.lock()
+        defer { lock.unlock() }
         storedAccounts.removeAll()
         persistAccounts()
         activeMID = nil
@@ -187,10 +190,6 @@ final class AccountManager {
     }
 
     // MARK: - Private helpers
-
-    private func fetchProfile(using token: LoginToken? = nil, completion: @escaping (Result<JSON, RequestError>) -> Void) {
-        WebRequest.requestLoginInfo(accessKey: token?.accessToken, complete: completion)
-    }
 
     private func applyActiveAccountCookies() {
         guard let cookies = activeAccount?.cookies else { return }

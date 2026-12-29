@@ -198,17 +198,19 @@ extension UIImage {
         let size = 4
         var bitmap = [UInt8](repeating: 0, count: size * size * 4)
         let colorSpace = CGColorSpaceCreateDeviceRGB()
-        guard let context = CGContext(data: &bitmap,
-                                      width: size,
-                                      height: size,
-                                      bitsPerComponent: 8,
-                                      bytesPerRow: size * 4,
-                                      space: colorSpace,
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-        else {
-            return nil
+        let didDraw = bitmap.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) -> Bool in
+            guard let context = CGContext(data: bytes.baseAddress,
+                                          width: size,
+                                          height: size,
+                                          bitsPerComponent: 8,
+                                          bytesPerRow: size * 4,
+                                          space: colorSpace,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return false }
+            context.draw(cgImage, in: CGRect(x: 0, y: 0, width: size, height: size))
+            return true
         }
-        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: size, height: size))
+        guard didDraw else { return nil }
 
         var totalR: CGFloat = 0
         var totalG: CGFloat = 0

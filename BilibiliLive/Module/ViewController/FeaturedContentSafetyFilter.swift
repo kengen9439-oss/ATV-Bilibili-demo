@@ -103,35 +103,16 @@ enum FeaturedContentSafetyFilter {
             feedItem.top_rcmd_reason,
             feedItem.bottom_rcmd_reason,
         ]
-        return matchedRule(in: texts) == nil && matchedCombination(in: texts) == nil
-    }
-
-    private static func matchedRule(in texts: [String?]) -> String? {
+        var normalizedTexts = [String]()
         for text in texts {
             let normalizedText = normalize(text)
             guard !normalizedText.isEmpty else { continue }
-            if let matchedRule = rules.first(where: { normalizedText.contains($0) }) {
-                return matchedRule
-            }
+            if rules.contains(where: { normalizedText.contains($0) }) { return false }
+            normalizedTexts.append(normalizedText)
         }
-        return nil
-    }
-
-    private static func matchedCombination(in texts: [String?]) -> String? {
-        let normalizedTexts = texts.map(normalize).filter { !$0.isEmpty }
-        guard !normalizedTexts.isEmpty else { return nil }
-
-        let hasStylePackaging = containsAny(normalizedTexts, rules: stylePackagingRules)
-        let hasPersona = containsAny(normalizedTexts, rules: personaRules)
-        let hasClothing = containsAny(normalizedTexts, rules: clothingRules)
-
-        if hasStylePackaging && hasClothing {
-            return "style+clothing"
-        }
-        if hasPersona && hasClothing {
-            return "persona+clothing"
-        }
-        return nil
+        guard containsAny(normalizedTexts, rules: clothingRules) else { return true }
+        return !containsAny(normalizedTexts, rules: stylePackagingRules) &&
+            !containsAny(normalizedTexts, rules: personaRules)
     }
 
     private static func containsAny(_ texts: [String], rules: [String]) -> Bool {

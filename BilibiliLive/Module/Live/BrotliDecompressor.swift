@@ -11,6 +11,7 @@ class BrotliDecompressor {
     private let bufferPool = DecompressionBufferPool()
 
     func decompressed(compressed: Data) -> Data? {
+        guard !compressed.isEmpty else { return nil }
         let decodedCapacity = bufferPool.bufferSize
         let decodedDestinationBuffer = bufferPool.getBuffer()
         defer {
@@ -19,14 +20,16 @@ class BrotliDecompressor {
 
         let decompressed: Data? = compressed.withUnsafeBytes { encodedSourceBuffer in
             let typedPointer = encodedSourceBuffer.bindMemory(to: UInt8.self)
+            guard let source = typedPointer.baseAddress else { return nil }
             let decodedCharCount = compression_decode_buffer(
                 decodedDestinationBuffer,
                 decodedCapacity,
-                typedPointer.baseAddress!, compressed.count,
+                source, compressed.count,
                 nil,
                 COMPRESSION_BROTLI
             )
-            if decodedCharCount == 0 {
+            // A full destination can mean the decoder truncated a larger packet.
+            if decodedCharCount == 0 || decodedCharCount >= decodedCapacity {
                 return nil
             }
 
@@ -43,7 +46,7 @@ private class DecompressionBufferPool {
     private let lock = NSLock()
     private let maxBuffers: Int
 
-    init(bufferSize: Int = 1_000_000, maxBuffers: Int = 5) {
+    init(bufferSize: Int = 1_000_001, maxBuffers: Int = 5) {
         self.bufferSize = bufferSize
         self.maxBuffers = maxBuffers
     }

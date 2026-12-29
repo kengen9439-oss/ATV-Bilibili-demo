@@ -103,24 +103,29 @@ class FeedCollectionViewController: UIViewController {
 
     var displayDatas: [any DisplayData] {
         set {
-            _displayData = newValue.map { AnyDispplayData(data: $0) }.uniqued()
             finished = false
+            _displayData = newValue.map { AnyDispplayData(data: $0) }.uniqued()
+            applySnapshot(replacing: true)
         }
         get {
             _displayData.map { $0.data }
         }
     }
 
-    private var _displayData = [AnyDispplayData]() {
-        didSet {
-            var snapshot = NSDiffableDataSourceSnapshot<Section, AnyDispplayData>()
-            snapshot.appendSections(Section.allCases)
-            snapshot.appendItems(_displayData, toSection: .main)
+    private var _displayData = [AnyDispplayData]()
+
+    private func applySnapshot(replacing: Bool = false) {
+        guard isViewLoaded else { return }
+        var snapshot = NSDiffableDataSourceSnapshot<Section, AnyDispplayData>()
+        snapshot.appendSections(Section.allCases)
+        snapshot.appendItems(_displayData, toSection: .main)
+        if replacing, showHeader {
+            // A new profile or weekly title may have exactly the same item IDs.
+            dataSource.applySnapshotUsingReloadData(snapshot)
+        } else {
             dataSource.apply(snapshot)
         }
     }
-
-    private var isLoading = false
 
     typealias DisplayCellRegistration = UICollectionView.CellRegistration<FeedCollectionViewCell, AnyDispplayData>
     private lazy var dataSource = makeDataSource()
@@ -135,16 +140,18 @@ class FeedCollectionViewController: UIViewController {
         vc.setContentScrollView(collectionView)
     }
 
-    func appendData(displayData: [any DisplayData]) {
-        isLoading = false
-        _displayData.append(contentsOf: displayData.map { AnyDispplayData(data: $0) }.filter({ !_displayData.contains($0) }))
-        if displayData.count < pageSize - 5 || displayData.count == 0 {
-            finished = true
-            return
+    func appendData(displayData: [any DisplayData], replacing: Bool = false) {
+        var seen = replacing ? Set<AnyDispplayData>() : Set(_displayData)
+        let additions = displayData.map { AnyDispplayData(data: $0) }.filter { seen.insert($0).inserted }
+        finished = additions.isEmpty || displayData.count < pageSize - 5
+        if replacing {
+            _displayData = additions
+        } else {
+            guard !additions.isEmpty else { return }
+            _displayData.append(contentsOf: additions)
         }
-
-        if _displayData.count < 12 {
-            isLoading = true
+        applySnapshot(replacing: replacing)
+        if !finished, _displayData.count < 12 {
             loadMore?()
         }
     }
@@ -158,6 +165,7 @@ class FeedCollectionViewController: UIViewController {
         }
         collectionView.dataSource = dataSource
         collectionView.delegate = self
+        if !_displayData.isEmpty { applySnapshot() }
     }
 
     // MARK: - Private
@@ -261,16 +269,19 @@ extension FeedCollectionViewController: UICollectionViewDelegate {
     }
 
     func indexPathForPreferredFocusedView(in collectionView: UICollectionView) -> IndexPath? {
-        let indexPath = IndexPath(item: 0, section: 0)
-        return indexPath
+        guard !_displayData.isEmpty else { return nil }
+        return IndexPath(item: 0, section: 0)
     }
 
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-        guard _displayData.count > 0 else { return }
-        guard indexPath.row == _displayData.count - 1, !isLoading, !finished else {
-            return
-        }
-        isLoading = true
+        guard !finished, indexPath.item == _displayData.count - 1 else { return }
+        loadMore?()
+    }
+
+    func collectionView(_ collectionView: UICollectionView, didUpdateFocusIn context: UICollectionViewFocusUpdateContext,
+                        with coordinator: UIFocusAnimationCoordinator) {
+        // A failed page can be retried without scrolling the last row off screen.
+        guard !finished, context.nextFocusedIndexPath?.item == _displayData.count - 1 else { return }
         loadMore?()
     }
 

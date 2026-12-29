@@ -8,7 +8,8 @@
 import Foundation
 
 extension DateFormatter {
-    static let date = {
+    private static let dateLock = NSLock()
+    private static let date = {
         let formater = DateFormatter()
         formater.dateFormat = "yyyy-MM-dd"
         return formater
@@ -16,6 +17,8 @@ extension DateFormatter {
 
     static func stringFor(timestamp: Int?) -> String? {
         guard let timestamp = timestamp else { return nil }
+        dateLock.lock()
+        defer { dateLock.unlock() }
         return date.string(from: Date(timeIntervalSince1970: TimeInterval(timestamp)))
     }
 
@@ -31,9 +34,10 @@ extension DateFormatter {
 
         // 如果是未来时间，返回具体日期
         if timeInterval < 0 {
-            return self.date.string(from: date)
+            return stringFor(timestamp: timestamp)
         }
 
+        guard timeInterval < Double(Int.max) else { return nil }
         let seconds = Int(timeInterval)
         let minutes = seconds / 60
         let hours = minutes / 60
