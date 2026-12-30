@@ -55,6 +55,10 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
     }
 
     private var recoveryStage: RecoveryStage = .initial
+    private var triedCDNHosts = Set<String>()
+    private var cdnRetryAttempts = 0
+    private let maxCDNRetryAttempts = 4
+    private var didRefreshURLForSlowCDN = false
     private var hdrRecoveryNotes = [String]()
     private var didManuallyApplyDisplayCriteria = false
     private var installedDisplayCriteria: AVDisplayCriteria?
@@ -255,19 +259,25 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
             guard let player = self.playerVC?.player, !self.hasStartupProgress(player) else { return }
             if let item = player.currentItem,
                item.status == .readyToPlay,
-               player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
-               self.bufferedSeconds(of: item) >= 0.5
-            {
-                try? await Task.sleep(nanoseconds: 3_500_000_000)
-                guard !Task.isCancelled, self.loadGeneration == generation,
-                      self.playerVC?.player === player, !self.hasStartupProgress(player) else { return }
+               player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
+                var lastBuffered = self.bufferedSeconds(of: item)
+                if lastBuffered >= 0.5 {
+                    for _ in 0..<2 {
+                        try? await Task.sleep(nanoseconds: 3_500_000_000)
+                        guard !Task.isCancelled, self.loadGeneration == generation,
+                              self.playerVC?.player === player, !self.hasStartupProgress(player) else { return }
+                        let nowBuffered = self.bufferedSeconds(of: item)
+                        if nowBuffered < lastBuffered + 0.8 { break }
+                        lastBuffered = nowBuffered
+                    }
+                }
             }
             let statusVal = player.currentItem?.status.rawValue ?? -1
             let buffered = player.currentItem.map { self.bufferedSeconds(of: $0) } ?? 0
             let waiting = player.reasonForWaitingToPlay?.rawValue ?? "-"
             let reason = "status=\(statusVal) buf=\(String(format: "%.1fs", buffered)) wait=\(waiting)"
             Logger.warn("[player] 起播超时未出画面: \(reason)")
-            self.queueRecovery(reason: reason, shortCode: "超时", isTimeout: true)
+            self.queueRecovery(reason: "起播超时 \(reason)", shortCode: "超时", isTimeout: true)
         }
     }
 
@@ -342,6 +352,15 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
             ?? newStreams.firstIndex { $0.id == old.id }
     }
 
+    // 自动选档时也核对主视频，避免新线路缺少原画质时静默选到低档。
+    private func retainsQuality(_ info: VideoPlayURLInfo, index: Int?) -> Bool {
+        guard let current = primaryStream else { return false }
+        let refreshed = BilibiliVideoResourceLoaderDelegate.primaryStream(from: info,
+                                                                          maxQuality: lastMaxQuality,
+                                                                          streamIndex: index)
+        return refreshed?.id == current.id
+    }
+
     private func captureResumePosition() {
         guard hasStartedCurrentLoad, let player = playerVC?.player else { return }
         let position = player.currentTime().seconds
@@ -358,6 +377,8 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         playData.playURLFetchedUptime = fresh.2
         lastStreamIndex = index
         recoveryStage = .initial
+        triedCDNHosts.removeAll()
+        cdnRetryAttempts = 0
         hdrRecoveryNotes.removeAll()
         acceleratedWaitingSince = nil
         stallUnhealthyStreak = 0
@@ -385,7 +406,7 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         }
     }
 
-    private func startBackgroundRefresh(for item: AVPlayerItem) {
+    private func startBackgroundRefresh(for item: AVPlayerItem, toastText: String = "播放链接已自动续期", requireSameQuality: Bool = false) {
         guard hasStartedCurrentLoad, !isReplacingPlayer, !isRefreshingPlayURL,
               let refresh = onRefreshPlayURL, canAttemptPlayURLRefresh() else { return }
         let expected = loadGeneration
@@ -404,6 +425,10 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
                 _ = try self.ensureActiveLoad(expected)
                 let index = self.remapStreamIndex(from: self.playData.videoPlayURLInfo.dash.video,
                                                   oldIndex: self.lastStreamIndex, to: fresh.0.dash.video)
+                if requireSameQuality && !self.retainsQuality(fresh.0, index: index) {
+                    Logger.warn("[cdn] 刷新结果缺少当前画质，保留原线路")
+                    throw URLError(.resourceUnavailable)
+                }
                 let media = try await PlayerMediaFactory.prepare(
                     aid: self.playData.aid, urlInfo: fresh.0, playerInfo: self.playData.playerInfo,
                     fetchedAt: fresh.1, fetchedUptime: fresh.2, maxQuality: self.lastMaxQuality,
@@ -430,7 +455,7 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
                 let generation = self.beginLoadGeneration()
                 self.keepPausedAfterRefresh = shouldKeepPaused
                 self.install(media, generation: generation, maxQuality: self.lastMaxQuality, streamIndex: index)
-                self.showFallbackToast("播放链接已自动续期", duration: 2.2, isTransient: true)
+                self.showFallbackToast(toastText, duration: 2.2, isTransient: true)
             } catch {
                 guard !Task.isCancelled, self.loadGeneration == expected else { return }
                 Logger.warn("[player] 后台续期失败: \(error.localizedDescription)")
@@ -463,18 +488,56 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         queueRecovery(reason: reason, shortCode: shortCode, isTimeout: false)
     }
 
+    private func isLikelyNetworkFailure(item: AVPlayerItem?, reason: String, isTimeout: Bool) -> Bool {
+        if isTimeout { return true }
+        if let error = item?.error as NSError?,
+           error.domain == NSURLErrorDomain || (error.domain == "CoreMediaErrorDomain" && error.code == -12660) {
+            return true
+        }
+        if let code = item?.errorLog()?.events.last?.errorStatusCode,
+           (400...599).contains(code) || [-12660, -12661, -12666, -1001, -1005, -1009, -1102].contains(code) {
+            return true
+        }
+        return reason.contains("NSURLErrorDomain") || reason.contains("准备播放资源超时") ||
+            reason.contains("起播超时") || reason.contains("HTTP ")
+    }
+
     // Invalidate the failed generation before yielding. A simultaneous KVO
     // failure and watchdog timeout must not consume two recovery stages.
     private func queueRecovery(reason: String, shortCode: String, isTimeout: Bool) {
         let forbidden = isForbiddenOrExpiredFailure(item: playerVC?.player?.currentItem, reason: reason)
-        if forbidden && !isTimeout { captureResumePosition() }
+        let networkFailure = isLikelyNetworkFailure(item: playerVC?.player?.currentItem, reason: reason, isTimeout: isTimeout)
+        var buffered = 0.0
+        if isTimeout, preparingCandidates == nil, let item = playerVC?.player?.currentItem {
+            buffered = bufferedSeconds(of: item)
+        }
+        if !isTimeout && (forbidden || networkFailure) { captureResumePosition() }
         let generation = beginLoadGeneration()
         stopNetworkLogging()
-        loadTask = Task { @MainActor [weak self] in
+        loadTask = Task { @MainActor [weak self, buffered] in
             guard let self, !Task.isCancelled, self.loadGeneration == generation,
                   self.playerVC != nil else { return }
-            await self.handlePlaybackFailureOrTimeout(reason: reason, shortCode: shortCode, isTimeout: isTimeout, forbidden: forbidden)
+            await self.handlePlaybackFailureOrTimeout(reason: reason, shortCode: shortCode, isTimeout: isTimeout,
+                                                      forbidden: forbidden, isNetworkFailure: networkFailure,
+                                                      bufferedAtFailure: buffered)
         }
+    }
+
+    private func nextUntriedHost(penalizeCurrent: Bool) -> String? {
+        let candidates = preparingCandidates ?? playerDelegate?.cdnCandidates ?? []
+        let currentHost = preparingCandidates == nil ? playerDelegate?.currentSegmentHost : preparingHost
+        if let currentHost {
+            triedCDNHosts.insert(currentHost.lowercased())
+            if penalizeCurrent { SidxDownloader.penalizeHost(currentHost) }
+        }
+        for excludePenalized in [true, false] {
+            for url in SidxDownloader.orderedURLs(candidates, excludePenalized: excludePenalized) {
+                if let host = URLComponents(string: url)?.host, !triedCDNHosts.contains(host.lowercased()) {
+                    return host
+                }
+            }
+        }
+        return nil
     }
 
     private func alternateHost(penalizeCurrent: Bool) -> String? {
@@ -498,7 +561,8 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
 
     @MainActor
     private func handlePlaybackFailureOrTimeout(reason: String, shortCode: String,
-                                                isTimeout: Bool, forbidden: Bool) async {
+                                                isTimeout: Bool, forbidden: Bool,
+                                                isNetworkFailure: Bool, bufferedAtFailure: Double) async {
         if !isTimeout, forbidden, let refresh = onRefreshPlayURL, canAttemptPlayURLRefresh() {
             let generation = loadGeneration
             isRefreshingPlayURL = true
@@ -522,7 +586,12 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         }
 
         let stageName = isTimeout ? "timeout" : "fail"
-        if recoveryStage == .initial && startupIsHDR {
+        let tryRawHDR = recoveryStage == .initial && startupIsHDR && !isNetworkFailure
+        let nextHost = !tryRawHDR && cdnRetryAttempts < maxCDNRetryAttempts
+            ? nextUntriedHost(penalizeCurrent: !forbidden) : nil
+        let bufferedHDRTimeout = isTimeout && bufferedAtFailure >= 1.5 && startupIsHDR &&
+            nextHost == nil && hdrRecoveryNotes.isEmpty
+        if tryRawHDR || bufferedHDRTimeout {
             let note = "stage1(\(stageName), \(playerDelegate?.primaryVideoCodecSummary ?? "-"), \(playerDelegate?.hdrInitDiagnostic ?? "-")): \(reason)"
             hdrRecoveryNotes.append(note)
             recoveryStage = .hdrRawCompat
@@ -538,19 +607,51 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
             return
         }
 
-        if recoveryStage == .initial {
-            let host = alternateHost(penalizeCurrent: !forbidden)
-            // Even a single-host rendition can recover by using standard AAC.
+        if nextHost != nil || (recoveryStage == .initial && cdnRetryAttempts == 0 && !isNetworkFailure) {
+            cdnRetryAttempts += 1
             recoveryStage = .cdnRetry
-            Logger.info("[cdn] 同画质重试 host=\(host ?? "auto") reason=\(reason)")
-            showFallbackToast("切换线路重试...", duration: 2.4, isTransient: true)
+            Logger.info("[cdn] 同画质重试 #\(cdnRetryAttempts) host=\(nextHost ?? "auto") reason=\(reason)")
+            showFallbackToast("当前线路较慢，正在切换备用线路 (\(cdnRetryAttempts))...", duration: 2.4, isTransient: true)
             await recoverWithStream(streamIndex: lastStreamIndex,
                                     maxQuality: lastMaxQuality,
-                                    preferredHost: host,
+                                    preferredHost: nextHost,
                                     hdrStrategy: .patchedHvc1,
                                     forceStandardAudio: true,
                                     reason: reason,
                                     notifyQualitySync: false)
+            return
+        }
+
+        if isNetworkFailure, !didRefreshURLForSlowCDN, let refresh = onRefreshPlayURL, canAttemptPlayURLRefresh() {
+            didRefreshURLForSlowCDN = true
+            if !forbidden, let host = (preparingCandidates == nil ? playerDelegate?.currentSegmentHost : preparingHost) {
+                SidxDownloader.penalizeHost(host)
+            }
+            let generation = loadGeneration
+            isRefreshingPlayURL = true
+            urlRefreshTimestamps.append(ProcessInfo.processInfo.systemUptime)
+            defer { if loadGeneration == generation { isRefreshingPlayURL = false } }
+            showFallbackToast("当前线路拥堵，正在重新获取线路...", duration: 2.5, isTransient: true)
+            do {
+                let fresh = try await refresh()
+                _ = try ensureActiveLoad(generation)
+                let index = remapStreamIndex(from: playData.videoPlayURLInfo.dash.video,
+                                             oldIndex: lastStreamIndex, to: fresh.0.dash.video)
+                guard retainsQuality(fresh.0, index: index) else { throw URLError(.resourceUnavailable) }
+                applyRefresh(fresh, index: index)
+                try await playmedia(urlInfo: fresh.0, playerInfo: playData.playerInfo, generation: generation,
+                                    maxQuality: lastMaxQuality, streamIndex: index, isQualitySwitch: true,
+                                    forceTransport: transportMode)
+                return
+            } catch {
+                guard !Task.isCancelled, loadGeneration == generation, playerVC != nil else { return }
+                startupWatchdogTask?.cancel()
+                Logger.warn("[cdn] 同画质线路刷新失败: \(error.localizedDescription)")
+            }
+        }
+
+        if isNetworkFailure {
+            onLoadFailure?("当前清晰度的所有备用线路均超时或拥堵，未自动降级画质。请重试、稍后再看或手动切换清晰度。\n\(reason)")
             return
         }
 
@@ -677,7 +778,8 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         } catch {
             guard loadGeneration == generation, !Task.isCancelled, playerVC != nil else { return }
             Logger.warn("[player] 恢复播放失败(hdrStrategy=\(hdrStrategy)): \(error)")
-            queueRecovery(reason: "\(reason) / \(error.localizedDescription)", shortCode: "加载失败", isTimeout: false)
+            let failure = error as NSError
+            queueRecovery(reason: "\(reason) / \(failure.domain)(\(failure.code)) \(error.localizedDescription)", shortCode: "加载失败", isTimeout: false)
         }
     }
 
@@ -912,6 +1014,7 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
     /// 只根据真实卡顿触发换源：正在 waiting，或本周期新增了 stall。
     /// 播放流畅时仅 observed < indicated 不触发——indicated 常是峰值，低一些完全正常。
     private func checkStallHealth(stallDelta: Int, buffered: Double, currentHost: String) {
+        guard reportWatchHistory else { return }
         guard !isUserPaused, !isEvaluatingHostSwitch else {
             stallUnhealthyStreak = 0
             return
@@ -920,7 +1023,8 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
             return
         }
 
-        let unhealthy = isWaitingToPlay || stallDelta > 0
+        let monitorWaiting = transportMode == .accelerated || Settings.autoCDNProbeEnabled || buffered < 2.0
+        let unhealthy = (isWaitingToPlay && monitorWaiting) || stallDelta > 0
         if unhealthy {
             stallUnhealthyStreak += 1
         } else {
@@ -937,7 +1041,6 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
             noteAcceleratedWaiting(isWaiting: isWaitingToPlay)
             return
         }
-        guard Settings.autoCDNProbeEnabled else { return }
         let requiredMbps = Double(playerDelegate?.primaryVideoBandwidth ?? 0) / 1_000_000
         Logger.info("[cdn] 检测到卡顿 (waiting=\(isWaitingToPlay), stallDelta=\(stallDelta), buffered \(String(format: "%.1f", buffered))s)，重新测速")
         Task { @MainActor [weak self] in
@@ -951,54 +1054,45 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         let generation = loadGeneration
         guard !isUserPaused else { return }
         let candidates = playerDelegate?.cdnCandidates ?? []
-        guard candidates.count > 1 else { return }
         isEvaluatingHostSwitch = true
         defer { isEvaluatingHostSwitch = false }
         CDNDiagnostics.invalidateHostCache(host: currentHost)
 
-        Logger.info("[cdn] \(currentHost) 因卡顿重新测速 \(candidates.count) 个候选")
-        let results = await CDNDiagnostics.probeAll(urls: candidates)
-        guard !Task.isCancelled, loadGeneration == generation else { return }
-        // 测速是异步的，期间用户可能已手动暂停；换源会重建 AVPlayer，必须取消
-        guard !isUserPaused else {
-            Logger.info("[cdn] 用户已暂停，取消 host 切换")
-            return
+        var results = [CDNDiagnostics.ProbeResult]()
+        if candidates.count > 1 {
+            Logger.info("[cdn] \(currentHost) 因卡顿重新测速 \(candidates.count) 个候选")
+            results = await CDNDiagnostics.probeAll(urls: candidates)
+        }
+        guard !Task.isCancelled, loadGeneration == generation, !isUserPaused, !isRefreshingPlayURL else { return }
+
+        SidxDownloader.penalizeHost(currentHost)
+        for result in results where result.mbps == nil || (result.mbps ?? 0) < requiredMbps * 0.5 {
+            SidxDownloader.penalizeHost(result.host)
         }
         let ranked = results.filter { $0.mbps != nil }.sorted { ($0.mbps ?? -1) > ($1.mbps ?? -1) }
-        guard !ranked.isEmpty else {
-            Logger.info("[cdn] 候选测速全部失败，保持 \(currentHost)")
-            return
+        let currentMbps = ranked.first { $0.host.lowercased() == currentHost.lowercased() }?.mbps
+        if let target = ranked.first(where: { $0.host.lowercased() != currentHost.lowercased() }),
+           let targetMbps = target.mbps, targetMbps >= requiredMbps * 0.5 {
+            let emergency = !Settings.autoCDNProbeEnabled &&
+                (currentMbps == nil || (currentMbps ?? 0) < requiredMbps * 0.5) &&
+                targetMbps >= max(requiredMbps * 0.6, 2.0)
+            // 当前节点已真实卡顿，短测速接近时也允许换线。
+            let comparable = currentMbps.map { targetMbps >= $0 * 0.7 } ?? true
+            if comparable || emergency {
+                lastHostSwitchAt = Date()
+                CDNDiagnostics.recordFastestHost(target.host)
+                Logger.info("[cdn] 切换 host: \(currentHost) -> \(target.host) (实测\(String(format: "%.1f", targetMbps))Mbps)")
+                showFallbackToast("当前线路卡顿，正在切换备用线路...", duration: 2.4, isTransient: true)
+                await switchHost(to: target.host)
+                return
+            }
         }
 
-        // 优先更快的非当前节点；若短测速仍显示当前最快，则取第二名做强制尝试
-        let alternate = ranked.first(where: { $0.host != currentHost })
-        guard let target = alternate, let targetMbps = target.mbps else {
-            Logger.info("[cdn] 没有其他可用候选，保持 \(currentHost)")
-            return
+        if let item = playerVC?.player?.currentItem, onRefreshPlayURL != nil, canAttemptPlayURLRefresh() {
+            lastHostSwitchAt = Date()
+            Logger.info("[cdn] 当前所有候选节点均拥堵，尝试重新获取同画质线路")
+            startBackgroundRefresh(for: item, toastText: "当前线路拥堵，已自动切换新线路", requireSameQuality: true)
         }
-        if requiredMbps > 0, targetMbps < requiredMbps * 0.5 {
-            Logger.info("[cdn] 备选 \(target.host) (\(String(format: "%.1f", targetMbps))Mbps) 远低于流码率，放弃切换")
-            return
-        }
-
-        let currentMbps = ranked.first(where: { $0.host == currentHost })?.mbps
-        let reason: String
-        if let currentMbps, targetMbps > currentMbps * 1.3 {
-            reason = "测速明显更快"
-        } else if let currentMbps, targetMbps >= currentMbps * 0.7 {
-            // 短测速乐观且接近时，当前节点已真实卡顿，强制换一个试试
-            reason = "测速接近但已卡顿，强制尝试"
-        } else if currentMbps == nil {
-            reason = "当前节点测速失败"
-        } else {
-            Logger.info("[cdn] 备选 \(target.host) (\(String(format: "%.1f", targetMbps))Mbps) 明显慢于当前 \(currentHost) (\(String(format: "%.1f", currentMbps!))Mbps)，保持")
-            return
-        }
-
-        lastHostSwitchAt = Date()
-        CDNDiagnostics.recordFastestHost(target.host)
-        Logger.info("[cdn] 切换 host: \(currentHost) -> \(target.host) (实测\(String(format: "%.1f", targetMbps))Mbps, \(reason))")
-        await switchHost(to: target.host)
     }
 
     @MainActor
@@ -1011,6 +1105,9 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
             return
         }
         guard player.currentTime().seconds > 0 else { return }
+        captureResumePosition()
+        preciseResume = true
+        stopNetworkLogging()
         let generation = beginLoadGeneration()
         do {
             try await playmedia(urlInfo: playData.videoPlayURLInfo,
@@ -1021,6 +1118,12 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
                                 preferredHost: host,
                                 isQualitySwitch: true)
         } catch {
+            guard loadGeneration == generation, !Task.isCancelled else { return }
+            pendingInitialSeekPos = nil
+            preciseResume = false
+            if hasStartedCurrentLoad, player.currentItem?.status == .readyToPlay {
+                startNetworkLogging()
+            }
             Logger.warn("[cdn] 切换 host 失败: \(error)")
             handleFailedSwitch(generation: generation, error: error)
         }
@@ -1049,6 +1152,9 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
             pendingInitialSeekPos = nil
         } else {
             recoveryStage = .initial
+            triedCDNHosts.removeAll()
+            cdnRetryAttempts = 0
+            didRefreshURLForSlowCDN = false
             hdrRecoveryNotes.removeAll()
         }
         acceleratedRecoveryAttempts = 0
@@ -1319,6 +1425,9 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
             guard generation == loadGeneration, !Task.isCancelled else { return }
             currentQualityId = qualityId
             recoveryStage = .initial
+            triedCDNHosts.removeAll()
+            cdnRetryAttempts = 0
+            didRefreshURLForSlowCDN = false
             hdrRecoveryNotes.removeAll()
         } catch {
             Logger.warn("[quality] Failed to switch quality: \(error)")
