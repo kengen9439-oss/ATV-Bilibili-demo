@@ -1865,11 +1865,7 @@ actor SidxDownloader {
                 return data
             }
             guard !Task.isCancelled else { return nil }
-            if statusCode == 403 {
-                forbidden.record()
-            } else {
-                Self.penalizeHost(host)
-            }
+            if statusCode != 403 { Self.penalizeHost(host) }
             Logger.warn("[hdr] init range download failed (status=\(statusCode)) on \(host), try next url")
         }
         return nil
