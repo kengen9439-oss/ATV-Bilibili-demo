@@ -12,7 +12,20 @@ final class PreparedPlayerMedia: @unchecked Sendable {
     let asset: AVURLAsset
     let delegate: BilibiliVideoResourceLoaderDelegate
 
-    init(asset: AVURLAsset, delegate: BilibiliVideoResourceLoaderDelegate) {
+    let fetchedAt: Date
+    let fetchedUptime: TimeInterval
+    let urlTTL: TimeInterval
+
+    var isExpired: Bool {
+        let elapsed = max(0, Date().timeIntervalSince(fetchedAt), ProcessInfo.processInfo.systemUptime - fetchedUptime)
+        return elapsed >= max(60, urlTTL - 300)
+    }
+
+    init(asset: AVURLAsset, delegate: BilibiliVideoResourceLoaderDelegate,
+         fetchedAt: Date, fetchedUptime: TimeInterval, urlTTL: TimeInterval) {
+        self.fetchedAt = fetchedAt
+        self.fetchedUptime = fetchedUptime
+        self.urlTTL = urlTTL
         self.asset = asset
         self.delegate = delegate
     }
@@ -30,6 +43,8 @@ enum PlayerMediaFactory {
     static func prepare(aid: Int,
                         urlInfo: VideoPlayURLInfo,
                         playerInfo: PlayerInfo?,
+                        fetchedAt: Date = Date(),
+                        fetchedUptime: TimeInterval = ProcessInfo.processInfo.systemUptime,
                         maxQuality: Int? = nil,
                         streamIndex: Int? = nil,
                         preferredHost: String? = nil,
@@ -60,6 +75,22 @@ enum PlayerMediaFactory {
                              forceStandardAudio: forceStandardAudio,
                              enableIFrameThumbnails: enableIFrameThumbnails,
                              hdrStrategy: hdrStrategy)
+        do {
+            try await loadAsset(asset, delegate: delegate, aid: aid, hdrStrategy: hdrStrategy)
+        } catch {
+            try Task.checkCancellation()
+            if delegate.didEncounterForbiddenError {
+                throw NSError(domain: NSURLErrorDomain, code: NSURLErrorNoPermissionsToReadFile,
+                              userInfo: [NSLocalizedDescriptionKey: "SIDX HTTP 403", NSUnderlyingErrorKey: error])
+            }
+            throw error
+        }
+        return PreparedPlayerMedia(asset: asset, delegate: delegate, fetchedAt: fetchedAt,
+                                   fetchedUptime: fetchedUptime, urlTTL: urlInfo.effectiveURLTTL(fetchedAt: fetchedAt))
+    }
+
+    private static func loadAsset(_ asset: AVURLAsset, delegate: BilibiliVideoResourceLoaderDelegate,
+                                  aid: Int, hdrStrategy: HDRPlaybackStrategy) async throws {
         if delegate.isHDR && hdrStrategy == .patchedHvc1 {
             try Task.checkCancellation()
             try await withTaskCancellationHandler {
@@ -99,7 +130,6 @@ enum PlayerMediaFactory {
                 delegate.cancelPendingIndexLoads()
             }
         }
-        return PreparedPlayerMedia(asset: asset, delegate: delegate)
     }
 }
 
@@ -135,7 +165,7 @@ actor PlayerMediaWarmupManager {
         let settingsKey = "q\(Settings.mediaQuality.qn)_avc\(Settings.preferAvc ? 1 : 0)_lock\(Settings.lockInitialStream ? 1 : 0)_la\(Settings.losslessAudio ? 1 : 0)_cdn\(Settings.autoCDNProbeEnabled ? 1 : 0)_thumb\(Settings.scrubThumbnailEnabled ? 1 : 0)"
         let key = resolvedPlayInfo.sequenceKey + "#" + transportCacheKey(for: transportSnapshot) + "#" + settingsKey
         if let cached = prepared[key] {
-            if !cached.hasPenalizedHost {
+            if !cached.isExpired && !cached.hasPenalizedHost {
                 touch(key)
                 return cached
             }
@@ -163,6 +193,8 @@ actor PlayerMediaWarmupManager {
                 aid: resolvedPlayInfo.aid,
                 urlInfo: snapshot.videoPlayURLInfo,
                 playerInfo: snapshot.playerInfo,
+                fetchedAt: snapshot.fetchedAt,
+                fetchedUptime: snapshot.fetchedUptime,
                 preferredHost: resolvedHost,
                 transportMode: transportSnapshot,
                 epid: resolvedPlayInfo.epid
@@ -214,6 +246,18 @@ actor PlayerMediaWarmupManager {
         if inFlight[key]?.waiters.isEmpty == true {
             inFlight[key]?.task.cancel()
             inFlight[key] = nil
+        }
+    }
+
+    func invalidate(for playInfo: PlayInfo) {
+        var prefixes = [playInfo.sequenceKey + "#"]
+        if let cid = playInfo.cid, cid > 0 {
+            prefixes += ["\(playInfo.aid)-\(cid)-", "\(playInfo.aid)_\(cid)_"]
+        }
+        for key in Set(prepared.keys).union(inFlight.keys) where prefixes.contains(where: { key.hasPrefix($0) }) {
+            prepared[key] = nil
+            accessOrder.removeAll { $0 == key }
+            inFlight.removeValue(forKey: key)?.task.cancel()
         }
     }
 

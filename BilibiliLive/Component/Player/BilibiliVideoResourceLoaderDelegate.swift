@@ -337,6 +337,7 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
     // example, picture-in-picture) because preferredHost is not part of the
     // media-info cache key.
     private let segmentInfoCache = SidxDownloader(maxEntries: 16)
+    var didEncounterForbiddenError: Bool { segmentInfoCache.forbidden.wasSeen }
     private var hasAudioInMasterListAdded = false
     private var audioRenditionIndex = 0
     private(set) var playInfo: VideoPlayURLInfo?
@@ -1686,7 +1687,25 @@ private final class HostPenaltyStore: @unchecked Sendable {
     }
 }
 
+private final class ForbiddenResponseFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var seen = false
+
+    var wasSeen: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return seen
+    }
+
+    func record() {
+        lock.lock()
+        seen = true
+        lock.unlock()
+    }
+}
+
 actor SidxDownloader {
+    fileprivate nonisolated let forbidden = ForbiddenResponseFlag()
     private static let penalties = HostPenaltyStore()
 
     static func penalizeHost(_ host: String) {
@@ -1846,7 +1865,11 @@ actor SidxDownloader {
                 return data
             }
             guard !Task.isCancelled else { return nil }
-            Self.penalizeHost(host)
+            if statusCode == 403 {
+                forbidden.record()
+            } else {
+                Self.penalizeHost(host)
+            }
             Logger.warn("[hdr] init range download failed (status=\(statusCode)) on \(host), try next url")
         }
         return nil
@@ -1880,8 +1903,13 @@ actor SidxDownloader {
                 return SidxResult(sidx: segment, url: url, indexBytes: res, totalLength: totalLength)
             }
             guard !Task.isCancelled else { return nil }
-            Self.penalizeHost(host)
-            Logger.warn("sidx download failed in \(elapsedMs(since: start))ms on \(host), try next url")
+            let status = response.response?.statusCode ?? 0
+            if status == 403 {
+                forbidden.record()
+            } else {
+                Self.penalizeHost(host)
+            }
+            Logger.warn("sidx download failed (HTTP \(status)) in \(elapsedMs(since: start))ms on \(host), try next url")
         }
         return nil
     }

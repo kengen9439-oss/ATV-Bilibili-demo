@@ -26,6 +26,8 @@ struct PlayerDetailData {
     var clips: [VideoPlayURLInfo.ClipInfo]?
     var playerInfo: PlayerInfo?
     var videoPlayURLInfo: VideoPlayURLInfo
+    var playURLFetchedAt: Date = Date()
+    var playURLFetchedUptime: TimeInterval = ProcessInfo.processInfo.systemUptime
 
     var isBangumi: Bool {
         return epid ?? 0 > 0 || seasonId ?? 0 > 0
@@ -180,6 +182,39 @@ class VideoPlayerViewModel {
         return initial.info
     }
 
+    private func requestVideoPlayURL(for playInfo: PlayInfo, cid: Int) async throws -> VideoPlayURLInfo {
+        let options = playContextMode.requestOptions
+        guard playInfo.isBangumi else {
+            return try await WebRequest.requestPlayUrl(aid: playInfo.aid, cid: cid, options: options)
+        }
+        do {
+            return try await WebRequest.requestPcgPlayUrl(aid: playInfo.aid, cid: cid, epid: playInfo.epid, options: options)
+        } catch let err as RequestError {
+            guard case let .statusFail(code, _) = err, code == -404 || code == -10403,
+                  let data = try await fetchAreaLimitPcgVideoData(for: playInfo) else { throw err }
+            return data
+        }
+    }
+
+    private func refreshPlayURL(for playInfo: PlayInfo) async throws -> (VideoPlayURLInfo, Date, TimeInterval) {
+        guard let cid = playInfo.cid, cid > 0 else { throw ValidationError.argumentInvalid(message: "未找到可播放的分集") }
+        await mediaWarmupManager?.invalidate(for: playInfo)
+        if let playContextCache {
+            await playContextCache.invalidate(for: playInfo)
+            try Task.checkCancellation()
+            do {
+                let snapshot = try await playContextCache.context(for: playInfo, mode: playContextMode, forceRefresh: true)
+                return (snapshot.videoPlayURLInfo, snapshot.fetchedAt, snapshot.fetchedUptime)
+            } catch let err as RequestError {
+                guard playInfo.isBangumi, Settings.areaLimitUnlock,
+                      case let .statusFail(code, _) = err, code == -404 || code == -10403 else { throw err }
+            }
+        }
+        try Task.checkCancellation()
+        let info = try await requestVideoPlayURL(for: playInfo, cid: cid)
+        return (info, Date(), ProcessInfo.processInfo.systemUptime)
+    }
+
     private func fetchVideoData(for playInfo: PlayInfo) async throws -> PlayerDetailData {
         guard let cid = playInfo.cid, cid > 0 else {
             throw ValidationError.argumentInvalid(message: "未找到可播放的分集")
@@ -201,7 +236,9 @@ class VideoPlayerViewModel {
                                               detail: resolvedDetail,
                                               clips: playInfo.isBangumi ? cached.videoPlayURLInfo.clip_info_list : nil,
                                               playerInfo: playerInfo,
-                                              videoPlayURLInfo: cached.videoPlayURLInfo)
+                                              videoPlayURLInfo: cached.videoPlayURLInfo,
+                                              playURLFetchedAt: cached.fetchedAt,
+                                              playURLFetchedUptime: cached.fetchedUptime)
 
                 let lastPlayCid = playInfo.lastPlayCid ?? playerInfo?.last_play_cid ?? 0
                 let playTimeInSecond = playInfo.playTimeInSecond ?? playerInfo?.playTimeInSecond ?? 0
@@ -229,22 +266,7 @@ class VideoPlayerViewModel {
         async let playerInfoReq = fetchPlayerInfo(aid: aid, cid: cid, existing: initialInfo)
         let playData: VideoPlayURLInfo
         do {
-            if playInfo.isBangumi {
-                do {
-                    playData = try await WebRequest.requestPcgPlayUrl(aid: aid, cid: cid, epid: playInfo.epid, options: playContextMode.requestOptions)
-                } catch let err as RequestError {
-                    if case let .statusFail(code, _) = err,
-                       code == -404 || code == -10403,
-                       let data = try await fetchAreaLimitPcgVideoData(for: playInfo)
-                    {
-                        playData = data
-                    } else {
-                        throw err
-                    }
-                }
-            } else {
-                playData = try await WebRequest.requestPlayUrl(aid: aid, cid: cid, options: playContextMode.requestOptions)
-            }
+            playData = try await requestVideoPlayURL(for: playInfo, cid: cid)
         } catch let err {
             let fallbackInfo = await playerInfoReq
             if case let .statusFail(code, message) = err as? RequestError {
@@ -257,12 +279,15 @@ class VideoPlayerViewModel {
         }
 
         try Task.checkCancellation()
+        let fetchedAt = Date()
+        let fetchedUptime = ProcessInfo.processInfo.systemUptime
         let info = await playerInfoReq
 
         var detail = PlayerDetailData(aid: aid, cid: cid, epid: playInfo.epid,
                                       seasonId: playInfo.seasonId, subType: playInfo.subType,
                                       detail: await detailReq, clips: playInfo.isBangumi ? playData.clip_info_list : nil,
-                                      playerInfo: info, videoPlayURLInfo: playData)
+                                      playerInfo: info, videoPlayURLInfo: playData,
+                                      playURLFetchedAt: fetchedAt, playURLFetchedUptime: fetchedUptime)
         detail.playerStartPos = resolvedPlayerStartPos(cid: cid,
                                                        duration: playData.dash.duration,
                                                        lastPlayCid: playInfo.lastPlayCid ?? info?.last_play_cid ?? 0,
@@ -360,6 +385,12 @@ class VideoPlayerViewModel {
                                           preferredForwardBufferDuration: playMode == .preview ? 2.5 : 8,
                                           enableIFrameThumbnails: playMode != .preview && Settings.scrubThumbnailEnabled)
         let generation = loadGeneration
+        playplugin.onRefreshPlayURL = { [weak self] in
+            guard let self, self.loadGeneration == generation else { throw CancellationError() }
+            let result = try await self.refreshPlayURL(for: playInfo)
+            guard self.loadGeneration == generation else { throw CancellationError() }
+            return result
+        }
         playplugin.onLoadFailure = { [weak self] message in
             guard let self, self.loadGeneration == generation else { return }
             self.loadResult.send(.failure(message))
@@ -426,6 +457,10 @@ class VideoPlayerViewModel {
             Task { @MainActor in
                 await playplugin?.switchQuality(to: qualityId, streamIndex: streamIndex)
             }
+        }
+        playplugin.onPlayURLRefreshed = { [weak self, weak qualitySelector] info, index in
+            guard self?.loadGeneration == generation else { return }
+            qualitySelector?.updatePlayURLInfo(info, activeStreamIndex: index)
         }
         playplugin.onCompatibilityFallback = { [weak qualitySelector] streamIndex in
             qualitySelector?.syncExternalStreamIndex(streamIndex)

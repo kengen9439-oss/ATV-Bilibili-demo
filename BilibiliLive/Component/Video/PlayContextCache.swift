@@ -19,6 +19,22 @@ struct PlayContextSnapshot {
     var playerInfo: PlayerInfo?
     let videoPlayURLInfo: VideoPlayURLInfo
     var detail: VideoDetail?
+    let fetchedAt: Date
+    let fetchedUptime: TimeInterval
+
+    init(cid: Int, playerInfo: PlayerInfo?, videoPlayURLInfo: VideoPlayURLInfo, detail: VideoDetail?,
+         fetchedAt: Date = Date(), fetchedUptime: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        self.cid = cid
+        self.playerInfo = playerInfo
+        self.videoPlayURLInfo = videoPlayURLInfo
+        self.detail = detail
+        self.fetchedAt = fetchedAt
+        self.fetchedUptime = fetchedUptime
+    }
+
+    func isPlayURLStale(leeway: TimeInterval = 300) -> Bool {
+        videoPlayURLInfo.isPlayURLStale(fetchedAt: fetchedAt, fetchedUptime: fetchedUptime, leeway: leeway)
+    }
 }
 
 enum PlayContextMode: String, Hashable {
@@ -84,10 +100,33 @@ actor PlayContextCache {
         return try? await WebRequest.requestPlayerInfo(aid: aid, cid: cid)
     }
 
-    func context(for playInfo: PlayInfo, mode: PlayContextMode) async throws -> PlayContextSnapshot {
+    private func evict(_ key: PlayContextEntryKey) {
+        entries[key] = nil
+        accessOrder.removeAll { $0 == key }
+        inFlightTasks.removeValue(forKey: key)?.task.cancel()
+    }
+
+    func invalidate(for playInfo: PlayInfo) {
+        for key in Set(entries.keys).union(inFlightTasks.keys) {
+            let context = key.contextKey
+            let matchesEpisode = (playInfo.epid ?? 0) > 0 && context.epid == playInfo.epid
+            let matchesAid = context.aid == playInfo.aid
+            if let cid = playInfo.cid, cid > 0 {
+                if matchesAid && context.cid == cid { evict(key) }
+            } else if matchesAid || matchesEpisode {
+                evict(key)
+            }
+        }
+    }
+
+    func context(for playInfo: PlayInfo, mode: PlayContextMode, forceRefresh: Bool = false) async throws -> PlayContextSnapshot {
         let resolvedPlayInfo = try await PlayInfoResolver.resolve(playInfo)
         let entryKey = PlayContextEntryKey(contextKey: resolvedPlayInfo.contextKey, mode: mode)
 
+        try Task.checkCancellation()
+        if forceRefresh || entries[entryKey]?.isPlayURLStale() == true {
+            evict(entryKey)
+        }
         if var cached = entries[entryKey] {
             touch(entryKey)
             if mode == .regular, cached.playerInfo == nil {
@@ -135,13 +174,18 @@ actor PlayContextCache {
                                                                   options: mode.requestOptions)
             }
             try Task.checkCancellation()
+            let fetchedAt = Date()
+            let fetchedUptime = ProcessInfo.processInfo.systemUptime
             let playerInfo = await playerInfoReq
+            let detail = await detailReq
             try Task.checkCancellation()
 
             return PlayContextSnapshot(cid: cid,
                                        playerInfo: playerInfo,
                                        videoPlayURLInfo: playURLInfo,
-                                       detail: await detailReq)
+                                       detail: detail,
+                                       fetchedAt: fetchedAt,
+                                       fetchedUptime: fetchedUptime)
         }
 
         let entry = InFlightEntry(token: token, task: task)

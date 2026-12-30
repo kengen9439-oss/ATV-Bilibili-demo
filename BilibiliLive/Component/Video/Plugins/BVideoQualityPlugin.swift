@@ -7,7 +7,7 @@ import AVKit
 
 class BVideoQualityPlugin: NSObject, CommonPlayerPlugin {
     private weak var playerVC: AVPlayerViewController?
-    private let playData: PlayerDetailData
+    private var playData: PlayerDetailData
     private var availableQualities: [QualityOption] = []
     private var currentStreamIndex: Int? // 当前正在播放或锁定的流索引
     private var isQualityLocked: Bool = false // 是否手动锁定了具体流
@@ -112,6 +112,16 @@ class BVideoQualityPlugin: NSObject, CommonPlayerPlugin {
     func playerWillCleanUp(playerVC: AVPlayerViewController) {
         removeAccessLogObserver()
         self.playerVC = nil
+    }
+
+    func updatePlayURLInfo(_ urlInfo: VideoPlayURLInfo, activeStreamIndex: Int?) {
+        playData.videoPlayURLInfo = urlInfo
+        extractAvailableQualities()
+        if let index = activeStreamIndex, urlInfo.dash.video.indices.contains(index) {
+            currentStreamIndex = index
+        }
+        (playerVC?.parent as? CommonPlayerViewController)?.updateMenus()
+        onActiveQualityBadgeChanged?(currentQualityBadge)
     }
 
     private func extractAvailableQualities() {

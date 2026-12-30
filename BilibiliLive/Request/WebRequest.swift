@@ -1276,3 +1276,37 @@ extension URL {
         return self
     }
 }
+
+extension VideoPlayURLInfo {
+    var earliestURLExpirationDate: Date? {
+        var streams = dash.video
+        streams += dash.audio ?? []
+        streams += dash.dolby?.audio ?? []
+        if let audio = dash.flac?.audio { streams.append(audio) }
+        var earliest: TimeInterval?
+        for stream in streams {
+            for url in [stream.base_url] + (stream.backup_url ?? []) {
+                for item in URLComponents(string: url)?.queryItems ?? [] {
+                    guard ["deadline", "expires", "e"].contains(item.name.lowercased()),
+                          let value = item.value, let timestamp = TimeInterval(value),
+                          timestamp > 1_600_000_000, timestamp < 4_102_444_800 else { continue }
+                    earliest = min(earliest ?? timestamp, timestamp)
+                }
+            }
+        }
+        return earliest.map { Date(timeIntervalSince1970: $0) }
+    }
+
+    func effectiveURLTTL(fetchedAt: Date) -> TimeInterval {
+        guard let ttl = earliestURLExpirationDate?.timeIntervalSince(fetchedAt),
+              ttl >= 600, ttl <= 43200 else { return 90 * 60 }
+        return ttl
+    }
+
+    func isPlayURLStale(fetchedAt: Date, fetchedUptime: TimeInterval,
+                        now: Date = Date(), nowUptime: TimeInterval = ProcessInfo.processInfo.systemUptime,
+                        leeway: TimeInterval = 300) -> Bool {
+        let elapsed = max(0, now.timeIntervalSince(fetchedAt), nowUptime - fetchedUptime)
+        return elapsed >= max(60, effectiveURLTTL(fetchedAt: fetchedAt) - leeway)
+    }
+}
