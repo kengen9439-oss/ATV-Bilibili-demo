@@ -6,9 +6,40 @@
 import SnapKit
 import UIKit
 
+struct CinemaSeason: Decodable {
+    struct NewEP: Decodable {
+        let cover: String
+        let index_show: String
+    }
+
+    let title: String
+    let cover: URL
+    let season_id: Int
+    let new_ep: NewEP
+    let rating: String?
+    let badge: String?
+    let ss_horizontal_cover: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case title, cover, season_id, new_ep, rating, badge, ss_horizontal_cover
+    }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        title = try fields.decode(String.self, forKey: .title)
+        cover = try fields.decode(URL.self, forKey: .cover)
+        season_id = try fields.decode(Int.self, forKey: .season_id)
+        new_ep = try fields.decode(NewEP.self, forKey: .new_ep)
+        rating = (try? fields.decode(String.self, forKey: .rating))
+            ?? (try? fields.decode(Double.self, forKey: .rating)).map { String() }
+        badge = try? fields.decode(String.self, forKey: .badge)
+        ss_horizontal_cover = try? fields.decode(String.self, forKey: .ss_horizontal_cover)
+    }
+}
+
 final class CinemaViewController: UIViewController, BLTabBarContentVCProtocol {
     private struct CachedRank {
-        let items: [Season]
+        let items: [CinemaSeason]
         let date: Date
     }
 
@@ -81,9 +112,9 @@ final class CinemaViewController: UIViewController, BLTabBarContentVCProtocol {
 
     private var selectedCategory = 0
     private var cache = [Int: CachedRank]()
-    private var items = [Season]()
-    private var chartItems = [Season]()
-    private var wallItems = [Season]()
+    private var items = [CinemaSeason]()
+    private var chartItems = [CinemaSeason]()
+    private var wallItems = [CinemaSeason]()
     private var heroIndex = 0
     private var synopses = [Int: String]()
     private var focusZone = FocusZone.outside
@@ -93,7 +124,7 @@ final class CinemaViewController: UIViewController, BLTabBarContentVCProtocol {
     private var synopsisTask: Task<Void, Never>?
     private var rotationTask: Task<Void, Never>?
 
-    private var heroItems: ArraySlice<Season> { items.prefix(Self.heroCount) }
+    private var heroItems: ArraySlice<CinemaSeason> { items.prefix(Self.heroCount) }
     private var category: RankCategoryInfo { Self.categories[selectedCategory] }
 
     override var preferredFocusEnvironments: [UIFocusEnvironment] {
@@ -198,7 +229,7 @@ final class CinemaViewController: UIViewController, BLTabBarContentVCProtocol {
 
         loadTask = Task { [weak self] in
             do {
-                let result = try await WebRequest.requestSeasonRank(for: rid)
+                let result = try await WebRequest.requestCinemaRank(for: rid)
                 guard !Task.isCancelled, let self else { return }
                 self.loadTask = nil
                 self.didLoad(result, rid: rid)
@@ -214,7 +245,7 @@ final class CinemaViewController: UIViewController, BLTabBarContentVCProtocol {
         }
     }
 
-    private func didLoad(_ result: [Season], rid: Int) {
+    private func didLoad(_ result: [CinemaSeason], rid: Int) {
         guard !result.isEmpty else {
             if let cached = cache[rid] {
                 // Keep the last good list and wait a full interval before asking again.
@@ -241,7 +272,7 @@ final class CinemaViewController: UIViewController, BLTabBarContentVCProtocol {
         finishStateChange(hadFocus: hadFocus)
     }
 
-    private func showItems(_ newItems: [Season]) {
+    private func showItems(_ newItems: [CinemaSeason]) {
         guard mainView.isHidden || newItems != items else { return }
         let hadStatusFocus = focusZone == .status
         items = newItems
@@ -288,7 +319,7 @@ final class CinemaViewController: UIViewController, BLTabBarContentVCProtocol {
         }
     }
 
-    private func openDetail(_ season: Season) {
+    private func openDetail(_ season: CinemaSeason) {
         guard presentedViewController == nil else { return }
         VideoDetailViewController.create(seasonId: season.season_id).present(from: self)
     }
@@ -775,6 +806,14 @@ extension CinemaViewController: UICollectionViewDataSource, UICollectionViewDele
 // MARK: - Synopsis
 
 private extension WebRequest {
+    static func requestCinemaRank(for category: Int) async throws -> [CinemaSeason] {
+        struct Resp: Decodable {
+            let list: [CinemaSeason]
+        }
+        let res: Resp = try await request(url: "https://api.bilibili.com/pgc/web/rank/list", parameters: ["day": 3, "season_type": category], dataObj: "result")
+        return res.list
+    }
+
     static func requestCinemaSynopsis(seasonID: Int) async throws -> String {
         struct Resp: Codable {
             let evaluate: String?

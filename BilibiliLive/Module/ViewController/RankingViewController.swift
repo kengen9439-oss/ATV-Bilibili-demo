@@ -153,7 +153,4 @@ struct Season: Codable, DisplayData {
     let cover: URL
     let season_id: Int
     let new_ep: NewEP
-    var rating: String?
-    var badge: String?
-    var ss_horizontal_cover: String?
 }

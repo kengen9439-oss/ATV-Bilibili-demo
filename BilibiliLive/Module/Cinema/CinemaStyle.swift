@@ -47,7 +47,7 @@ enum CinemaStyle {
     }
 }
 
-extension Season {
+extension CinemaSeason {
     private var ratingText: String? {
         guard let rating, !rating.isEmpty else { return nil }
         return rating

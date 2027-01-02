@@ -66,7 +66,7 @@ class CinemaPosterCell: BLMotionCollectionViewCell {
         posterLeading?.update(offset: inset)
     }
 
-    func configure(season: Season) {
+    func configure(season: CinemaSeason) {
         titleLabel.text = season.title
         let meta = season.cinemaMeta(font: .systemFont(ofSize: 22, weight: .medium))
         metaLabel.attributedText = meta
@@ -153,7 +153,7 @@ final class CinemaRankCell: CinemaPosterCell {
         }
     }
 
-    func configure(season: Season, rank: Int) {
+    func configure(season: CinemaSeason, rank: Int) {
         configure(season: season)
         setPosterInset(Self.numeralInset(rank: rank))
         rankLabel.attributedText = NSAttributedString(string: "\(rank)", attributes: [
