@@ -315,7 +315,7 @@ class CommonPlayerViewController: UIViewController {
             let label = UILabel()
             label.isUserInteractionEnabled = false
             label.backgroundColor = .clear
-            label.textColor = UIColor(white: 1.0, alpha: 0.25)
+            label.textColor = UIColor(white: 0.0, alpha: 0.25)
             label.font = UIFont.monospacedSystemFont(ofSize: 1.0, weight: .regular)
             label.textAlignment = .center
             label.text = "."
