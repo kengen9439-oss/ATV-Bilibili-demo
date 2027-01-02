@@ -271,6 +271,7 @@ class SettingsViewController: UIViewController {
                 Toggle(title: "无损音频和杜比全景声", setting: Settings.losslessAudio, onChange: Settings.losslessAudio.toggle())
                 Toggle(title: "匹配视频内容", setting: Settings.contentMatch, onChange: Settings.contentMatch.toggle())
                 Toggle(title: "仅在HDR视频匹配视频内容", setting: Settings.contentMatchOnlyInHDR, onChange: Settings.contentMatchOnlyInHDR.toggle())
+                Toggle(title: "流畅渲染保活(防隐藏控制栏变卡)", setting: Settings.compositorKeepAliveEnabled, onChange: Settings.compositorKeepAliveEnabled.toggle())
             }
 
             SectionModel(title: "进度控制") {

@@ -27,6 +27,10 @@ class CommonPlayerViewController: UIViewController {
     private var isEnd = false
     private var isRestoringFromPip = false
     private var isTransportBarVisible = false
+    private var compositorKeepAliveView: UIVisualEffectView?
+    private var compositorKeepAliveLabel: UILabel?
+    private var compositorKeepAliveTimer: Timer?
+    private var compositorKeepAliveTick = false
 
     var isPictureInPictureRunning: Bool {
         PipRecorder.shared.playingPipViewController.contains { $0 === self }
@@ -48,7 +52,11 @@ class CommonPlayerViewController: UIViewController {
         if let playToEndObserver { NotificationCenter.default.removeObserver(playToEndObserver) }
         if let playbackStalledObserver { NotificationCenter.default.removeObserver(playbackStalledObserver) }
         // The last owner can be a background task. Never capture a deinitializing controller.
-        MainActor.callSafely { [playerVC, activePlugins] in
+        let keepAliveTimer = compositorKeepAliveTimer
+        let keepAliveView = compositorKeepAliveView
+        MainActor.callSafely { [playerVC, activePlugins, keepAliveTimer, keepAliveView] in
+            keepAliveTimer?.invalidate()
+            keepAliveView?.removeFromSuperview()
             let player = playerVC.player
             player?.pause()
             activePlugins.forEach { $0.playerWillCleanUp(playerVC: playerVC) }
@@ -103,6 +111,9 @@ class CommonPlayerViewController: UIViewController {
         playerVC.loadViewIfNeeded()
         if let overlay = playerVC.contentOverlayView {
             plugin.addViewToPlayerOverlay(container: overlay)
+            if let keepAlive = compositorKeepAliveView, keepAlive.superview === overlay {
+                overlay.bringSubviewToFront(keepAlive)
+            }
         }
         activePlugins.append(plugin)
         plugin.playerDidLoad(playerVC: playerVC)
@@ -168,6 +179,7 @@ class CommonPlayerViewController: UIViewController {
         isPlaybackSuspended = true
         playerVC.player?.pause()
         playerVC.player?.isMuted = true
+        updateCompositorKeepAlive()
     }
 
     func resumePlayback(muted: Bool = false) {
@@ -177,6 +189,7 @@ class CommonPlayerViewController: UIViewController {
            readyHandledItemID == ObjectIdentifier(item) {
             playerVC.player?.play()
         }
+        updateCompositorKeepAlive()
     }
 
     func stopPlayback() {
@@ -198,6 +211,7 @@ class CommonPlayerViewController: UIViewController {
         guard shouldCleanUp else { return }
 
         cleanUpObserver()
+        stopCompositorKeepAlive()
 
         let player = playerVC.player
         player?.pause()
@@ -257,6 +271,95 @@ class CommonPlayerViewController: UIViewController {
         })
     }
 
+    private var shouldKeepCompositorAlive: Bool {
+        guard showsPlaybackControls,
+              Settings.compositorKeepAliveEnabled,
+              !isPictureInPictureRunning,
+              !isPlaybackSuspended,
+              !isEnd,
+              let player = playerVC.player,
+              player.currentItem != nil
+        else {
+            return false
+        }
+        return player.timeControlStatus == .playing ||
+            (didNotifyPlaying && player.timeControlStatus == .waitingToPlayAtSpecifiedRate)
+    }
+
+    private func startCompositorKeepAlive() {
+        guard let container = playerVC.contentOverlayView else { return }
+        if compositorKeepAliveView == nil {
+            let glass = UIVisualEffectView(effect: UIBlurEffect(style: .dark))
+            glass.isUserInteractionEnabled = false
+            glass.accessibilityElementsHidden = true
+            glass.clipsToBounds = true
+            glass.alpha = 1.0
+            glass.contentView.backgroundColor = .clear
+
+            let label = UILabel()
+            label.isUserInteractionEnabled = false
+            label.backgroundColor = .clear
+            label.textColor = UIColor(white: 1.0, alpha: 0.02)
+            label.font = UIFont.monospacedSystemFont(ofSize: 3, weight: .regular)
+            label.textAlignment = .center
+            label.text = "."
+
+            glass.contentView.addSubview(label)
+            label.snp.makeConstraints { make in
+                make.edges.equalToSuperview()
+            }
+
+            container.addSubview(glass)
+            glass.snp.makeConstraints { make in
+                make.top.equalToSuperview()
+                make.right.equalToSuperview()
+                make.width.height.equalTo(4)
+            }
+            compositorKeepAliveView = glass
+            compositorKeepAliveLabel = label
+        } else if let glass = compositorKeepAliveView, glass.superview !== container {
+            container.addSubview(glass)
+            glass.snp.remakeConstraints { make in
+                make.top.equalToSuperview()
+                make.right.equalToSuperview()
+                make.width.height.equalTo(4)
+            }
+        }
+        if let glass = compositorKeepAliveView {
+            container.bringSubviewToFront(glass)
+        }
+        if compositorKeepAliveTimer == nil {
+            let timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+                guard let self else { return }
+                guard self.shouldKeepCompositorAlive else {
+                    self.stopCompositorKeepAlive()
+                    return
+                }
+                self.compositorKeepAliveTick.toggle()
+                self.compositorKeepAliveLabel?.text = self.compositorKeepAliveTick ? ":" : "."
+            }
+            timer.tolerance = 0.1
+            RunLoop.main.add(timer, forMode: .common)
+            compositorKeepAliveTimer = timer
+        }
+    }
+
+    private func stopCompositorKeepAlive() {
+        compositorKeepAliveTimer?.invalidate()
+        compositorKeepAliveTimer = nil
+        compositorKeepAliveView?.removeFromSuperview()
+        compositorKeepAliveView = nil
+        compositorKeepAliveLabel = nil
+    }
+
+    private func updateCompositorKeepAlive() {
+        if shouldKeepCompositorAlive {
+            startCompositorKeepAlive()
+        } else {
+            stopCompositorKeepAlive()
+        }
+    }
+
     private func cleanUpObserver() {
         readyHandledItemID = nil
         failedHandledItemID = nil
@@ -294,6 +397,7 @@ extension CommonPlayerViewController {
                     if observedPlayer.timeControlStatus == .playing {
                         self.playerRateDidChange(player: observedPlayer)
                     }
+                    self.updateCompositorKeepAlive()
                 }
             }
             if let playItem = player.currentItem {
@@ -301,6 +405,7 @@ extension CommonPlayerViewController {
             }
             updateMenus()
         }
+        updateCompositorKeepAlive()
     }
 
     private func playerRateDidChange(player: AVPlayer) {
@@ -311,10 +416,12 @@ extension CommonPlayerViewController {
             didNotifyPlaying = true
             hasShownFirstPlayback = true
             hideInitialLoadingOverlay()
+            updateCompositorKeepAlive()
             activePlugins.forEach { $0.playerDidStart(player: player) }
             playerDidStart(player: player)
         } else if player.rate == 0 {
             didNotifyPlaying = false
+            updateCompositorKeepAlive()
             if !isEnd {
                 activePlugins.forEach { $0.playerDidPause(player: player) }
             }
@@ -371,6 +478,7 @@ extension CommonPlayerViewController {
             guard let self, let item = note.object as? AVPlayerItem,
                   let player = playerVC.player, player.currentItem === item else { return }
             isEnd = true
+            stopCompositorKeepAlive()
             activePlugins.forEach { $0.playerDidEnd(player: player) }
             playerDidEnd(player: player)
         }
@@ -412,6 +520,7 @@ extension CommonPlayerViewController: AVPlayerViewControllerDelegate {
     func playerViewControllerWillStartPictureInPicture(_ playerViewController: AVPlayerViewController) {
         isRestoringFromPip = false
         PipRecorder.shared.playingPipViewController.append(self)
+        stopCompositorKeepAlive()
     }
 
     func playerViewControllerDidStopPictureInPicture(_ playerViewController: AVPlayerViewController) {
@@ -421,6 +530,7 @@ extension CommonPlayerViewController: AVPlayerViewControllerDelegate {
             stopPlayback()
         }
         isRestoringFromPip = false
+        updateCompositorKeepAlive()
     }
 
     @objc func playerViewController(_ playerViewController: AVPlayerViewController,

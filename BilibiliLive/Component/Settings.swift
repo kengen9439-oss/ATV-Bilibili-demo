@@ -125,6 +125,9 @@ enum Settings {
     @UserDefault("Settings.contentMatchOnlyInHDR", defaultValue: true)
     static var contentMatchOnlyInHDR: Bool
 
+    @UserDefault("Settings.compositorKeepAliveEnabled", defaultValue: true)
+    static var compositorKeepAliveEnabled: Bool
+
     @UserDefault("Settings.continuePlay", defaultValue: true)
     static var continuePlay: Bool
 
