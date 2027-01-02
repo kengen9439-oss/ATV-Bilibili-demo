@@ -301,7 +301,7 @@ class CommonPlayerViewController: UIViewController {
 
     private func startCompositorKeepAlive() {
         guard let container = playerVC.contentOverlayView else { return }
-        let keepAliveSize = CGSize(width: 2, height: 2)
+        let keepAliveSize = CGSize(width: 1, height: 1)
         if compositorKeepAliveView == nil {
             let glass = UIVisualEffectView(effect: UIBlurEffect(style: .dark))
             glass.frame = CGRect(origin: .zero, size: keepAliveSize)
@@ -316,7 +316,7 @@ class CommonPlayerViewController: UIViewController {
             label.isUserInteractionEnabled = false
             label.backgroundColor = .clear
             label.textColor = UIColor(white: 1.0, alpha: 0.25)
-            label.font = UIFont.monospacedSystemFont(ofSize: 1.5, weight: .regular)
+            label.font = UIFont.monospacedSystemFont(ofSize: 1.0, weight: .regular)
             label.textAlignment = .center
             label.text = "."
 
