@@ -51,24 +51,6 @@ class RankingViewController: CategoryViewController {
     }
 }
 
-class CinemaViewController: CategoryViewController {
-    private static let cinemaCategories = [
-        RankCategoryInfo(title: "电影", rid: 2, isSeason: true),
-        RankCategoryInfo(title: "电视剧", rid: 5, isSeason: true),
-        RankCategoryInfo(title: "纪录片", rid: 3, isSeason: true),
-        RankCategoryInfo(title: "综艺", rid: 7, isSeason: true),
-        RankCategoryInfo(title: "番剧", rid: 1, isSeason: true),
-        RankCategoryInfo(title: "国创", rid: 4, isSeason: true),
-    ]
-
-    override func viewDidLoad() {
-        categories = Self.cinemaCategories.map {
-            CategoryDisplayModel(title: $0.title, contentVC: RankingSeasonContentViewController(info: $0))
-        }
-        super.viewDidLoad()
-    }
-}
-
 class RankingVideoContentViewController: StandardVideoCollectionViewController<VideoDetail.Info> {
     let info: RankCategoryInfo
 
@@ -171,4 +153,7 @@ struct Season: Codable, DisplayData {
     let cover: URL
     let season_id: Int
     let new_ep: NewEP
+    var rating: String?
+    var badge: String?
+    var ss_horizontal_cover: String?
 }
