@@ -74,7 +74,7 @@ public class DanmakuView: UIView {
     /// If this property is false, the danmaku will not be reused and danmakuView(_:dequeueReusable danmaku:) methods will not be called.
     public var enableCellReusable = true
 
-    public var maxActiveDanmakuCount: Int = 36
+    public var maxActiveDanmakuCount: Int = 0
 
     private var lastPruneMediaTime: CFTimeInterval = 0
 
@@ -681,7 +681,7 @@ private extension DanmakuView {
         cell.removeFromTrack()
         guard enableCellReusable, let cls else { return }
         let key = NSStringFromClass(cls)
-        guard (danmakuPool[key]?.count ?? 0) < 24 else { return }
+        guard (danmakuPool[key]?.count ?? 0) < 48 else { return }
         danmakuPool[key, default: []].append(cell)
     }
 
