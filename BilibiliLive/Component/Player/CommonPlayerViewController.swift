@@ -286,21 +286,37 @@ class CommonPlayerViewController: UIViewController {
             (didNotifyPlaying && player.timeControlStatus == .waitingToPlayAtSpecifiedRate)
     }
 
+    private func makeCompositorKeepAliveMaskView(size: CGSize) -> UIImageView {
+        let format = UIGraphicsImageRendererFormat()
+        format.opaque = false
+        format.scale = 1.0
+        let maskImage = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            UIColor.black.withAlphaComponent(0.015).setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+        }
+        let maskView = UIImageView(frame: CGRect(origin: .zero, size: size))
+        maskView.image = maskImage
+        return maskView
+    }
+
     private func startCompositorKeepAlive() {
         guard let container = playerVC.contentOverlayView else { return }
+        let keepAliveSize = CGSize(width: 2, height: 2)
         if compositorKeepAliveView == nil {
             let glass = UIVisualEffectView(effect: UIBlurEffect(style: .dark))
+            glass.frame = CGRect(origin: .zero, size: keepAliveSize)
             glass.isUserInteractionEnabled = false
             glass.accessibilityElementsHidden = true
             glass.clipsToBounds = true
             glass.alpha = 1.0
             glass.contentView.backgroundColor = .clear
+            glass.mask = makeCompositorKeepAliveMaskView(size: keepAliveSize)
 
             let label = UILabel()
             label.isUserInteractionEnabled = false
             label.backgroundColor = .clear
-            label.textColor = UIColor(white: 1.0, alpha: 0.02)
-            label.font = UIFont.monospacedSystemFont(ofSize: 3, weight: .regular)
+            label.textColor = UIColor(white: 1.0, alpha: 0.25)
+            label.font = UIFont.monospacedSystemFont(ofSize: 1.5, weight: .regular)
             label.textAlignment = .center
             label.text = "."
 
@@ -313,16 +329,18 @@ class CommonPlayerViewController: UIViewController {
             glass.snp.makeConstraints { make in
                 make.top.equalToSuperview()
                 make.right.equalToSuperview()
-                make.width.height.equalTo(4)
+                make.width.height.equalTo(keepAliveSize.width)
             }
             compositorKeepAliveView = glass
             compositorKeepAliveLabel = label
         } else if let glass = compositorKeepAliveView, glass.superview !== container {
             container.addSubview(glass)
+            glass.frame = CGRect(origin: .zero, size: keepAliveSize)
+            glass.mask = makeCompositorKeepAliveMaskView(size: keepAliveSize)
             glass.snp.remakeConstraints { make in
                 make.top.equalToSuperview()
                 make.right.equalToSuperview()
-                make.width.height.equalTo(4)
+                make.width.height.equalTo(keepAliveSize.width)
             }
         }
         if let glass = compositorKeepAliveView {
