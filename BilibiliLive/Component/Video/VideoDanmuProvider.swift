@@ -233,7 +233,7 @@ class VideoDanmuProvider: DanmuProviderProtocol {
         lastTime = time
         lastSegmentIdx = sidx
 
-        let maxDanmuPerTick = 8
+        let maxDanmuPerTick = 4
         var models = [DanmakuTextCellModel]()
         while upDanmuIdx < upDanmus.count {
             let dm = upDanmus[upDanmuIdx]

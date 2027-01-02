@@ -24,6 +24,10 @@ extension DanmuProviderProtocol {
 class DanmuViewPlugin: NSObject {
     let danMuView = DanmakuView()
 
+    func setHighResolutionMode(_ isHighRes: Bool) {
+        danMuView.maxActiveDanmakuCount = isHighRes ? 24 : 36
+    }
+
     init(provider: DanmuProviderProtocol) {
         danmuProvider = provider
         super.init()

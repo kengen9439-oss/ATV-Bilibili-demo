@@ -74,6 +74,10 @@ public class DanmakuView: UIView {
     /// If this property is false, the danmaku will not be reused and danmakuView(_:dequeueReusable danmaku:) methods will not be called.
     public var enableCellReusable = true
 
+    public var maxActiveDanmakuCount: Int = 36
+
+    private var lastPruneMediaTime: CFTimeInterval = 0
+
     /// Each danmaku is in one track and the number of tracks in the view depends on the height of the track.
     public var trackHeight: CGFloat = 20 {
         didSet {
@@ -277,6 +281,11 @@ public class DanmakuView: UIView {
 public extension DanmakuView {
     func shoot(danmaku: DanmakuCellModel) {
         guard status == .play else { return }
+        pruneExpiredCellsIfNeeded(now: CACurrentMediaTime())
+        if maxActiveDanmakuCount > 0, activeDanmakuCount >= maxActiveDanmakuCount {
+            delegate?.danmakuView(self, noSpaceShoot: danmaku)
+            return
+        }
         switch danmaku.type {
         case .floating:
             guard enableFloatingDanmaku else { return }
@@ -342,6 +351,7 @@ public extension DanmakuView {
 
     func play() {
         guard status != .play else { return }
+        pruneExpiredCellsIfNeeded(now: CACurrentMediaTime(), force: true)
         for floatingTrack in floatingTracks {
             floatingTrack.play()
         }
@@ -415,6 +425,10 @@ public extension DanmakuView {
     ///   - progress: progress of danmaku display
     func sync(danmaku: DanmakuCellModel, at progress: Float) {
         guard status != .stop, (0...1).contains(progress) else { return }
+        if maxActiveDanmakuCount > 0, activeDanmakuCount >= maxActiveDanmakuCount {
+            delegate?.danmakuView(self, noSpaceSync: danmaku)
+            return
+        }
         switch danmaku.type {
         case .floating:
             guard enableFloatingDanmaku else { return }
@@ -472,6 +486,14 @@ public extension DanmakuView {
 }
 
 private extension DanmakuView {
+    func pruneExpiredCellsIfNeeded(now: CFTimeInterval, force: Bool = false) {
+        if !force, now - lastPruneMediaTime < 1.0 { return }
+        lastPruneMediaTime = now
+        floatingTracks.forEach { $0.pruneExpiredCells(now: now) }
+        topTracks.forEach { $0.pruneExpiredCells(now: now) }
+        bottomTracks.forEach { $0.pruneExpiredCells(now: now) }
+    }
+
     func recaculateFloatingTracks() {
         let trackCount = calculatedTrackCount
         let offsetY = max(0, (viewHeight - CGFloat(trackCount) * trackHeight) / 2.0)

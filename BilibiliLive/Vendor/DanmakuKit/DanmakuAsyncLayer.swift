@@ -102,7 +102,8 @@ class DanmakuAsyncLayer: CALayer {
         }
 
         let size = bounds.size
-        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else {
+        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0,
+              size.width <= 8192, size.height <= 512 else {
             didDisplay?(self, false)
             return
         }
@@ -117,44 +118,51 @@ class DanmakuAsyncLayer: CALayer {
             let backgroundColor = (opaque && self.backgroundColor != nil) ? self.backgroundColor : nil
             pool.queue.async { [weak self] in
                 guard !isCancelled() else { return }
-                let format = UIGraphicsImageRendererFormat.preferred()
-                format.opaque = opaque
-                format.scale = scale
-                format.preferredRange = .standard
-                let render = UIGraphicsImageRenderer(size: size, format: format)
-                let image = render.image { rendererContext in
-                    if opaque {
-                        rendererContext.cgContext.saveGState()
-                        if backgroundColor == nil || (backgroundColor?.alpha ?? 0) < 1 {
-                            UIColor.white.setFill()
-                            rendererContext.fill(CGRect(x: 0, y: 0, width: size.width * scale, height: size.height * scale))
+                let cgImage: CGImage? = autoreleasepool {
+                    let format = UIGraphicsImageRendererFormat.preferred()
+                    format.opaque = opaque
+                    format.scale = scale
+                    format.preferredRange = .standard
+                    let render = UIGraphicsImageRenderer(size: size, format: format)
+                    let image = render.image { rendererContext in
+                        if opaque {
+                            rendererContext.cgContext.saveGState()
+                            if backgroundColor == nil || (backgroundColor?.alpha ?? 0) < 1 {
+                                UIColor.white.setFill()
+                                rendererContext.fill(CGRect(x: 0, y: 0, width: size.width * scale, height: size.height * scale))
+                            }
+                            if let backgroundColor = backgroundColor {
+                                UIColor(cgColor: backgroundColor).setFill()
+                                rendererContext.fill(CGRect(x: 0, y: 0, width: size.width * scale, height: size.height * scale))
+                            }
+                            rendererContext.cgContext.restoreGState()
                         }
-                        if let backgroundColor = backgroundColor {
-                            UIColor(cgColor: backgroundColor).setFill()
-                            rendererContext.fill(CGRect(x: 0, y: 0, width: size.width * scale, height: size.height * scale))
-                        }
-                        rendererContext.cgContext.restoreGState()
+                        drawBlock(rendererContext.cgContext, size, isCancelled)
                     }
-                    drawBlock(rendererContext.cgContext, size, isCancelled)
+                    guard !isCancelled() else { return nil }
+                    return image.cgImage
                 }
-                guard !isCancelled() else { return }
+                guard let cgImage, !isCancelled() else { return }
                 DispatchQueue.main.async { [weak self] in
                     guard let self, !isCancelled() else { return }
-                    self.contents = image.cgImage
+                    self.contents = cgImage
                     self.didDisplay?(self, true)
                 }
             }
 
         } else {
-            let format = UIGraphicsImageRendererFormat.preferred()
-            format.opaque = isOpaque
-            format.scale = contentsScale
-            format.preferredRange = .standard
-            let render = UIGraphicsImageRenderer(size: size, format: format)
-            let image = render.image { rendererContext in
-                drawBlock(rendererContext.cgContext, size, { false })
+            let cgImage: CGImage? = autoreleasepool {
+                let format = UIGraphicsImageRendererFormat.preferred()
+                format.opaque = isOpaque
+                format.scale = contentsScale
+                format.preferredRange = .standard
+                let render = UIGraphicsImageRenderer(size: size, format: format)
+                let image = render.image { rendererContext in
+                    drawBlock(rendererContext.cgContext, size, { false })
+                }
+                return image.cgImage
             }
-            contents = image.cgImage
+            contents = cgImage
             didDisplay?(self, true)
         }
     }

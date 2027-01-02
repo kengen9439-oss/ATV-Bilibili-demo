@@ -401,6 +401,8 @@ class VideoPlayerViewModel {
         }
 
         let danmu = DanmuViewPlugin(provider: danmuProvider)
+        let initialStream = BilibiliVideoResourceLoaderDelegate.primaryStream(from: data.videoPlayURLInfo, maxQuality: nil, streamIndex: nil)
+        danmu.setHighResolutionMode(Self.isHighResolutionStream(initialStream))
         let upnp = BUpnpPlugin(duration: data.detail?.View.duration)
         let debug = DebugPlugin()
         debug.additionDebugInfo = { [weak playplugin] in
@@ -453,17 +455,23 @@ class VideoPlayerViewModel {
         }
 
         // 添加画质选择器插件
-        let qualitySelector = BVideoQualityPlugin(detailData: data) { [weak playplugin] qualityId, streamIndex in
+        let qualitySelector = BVideoQualityPlugin(detailData: data) { [weak playplugin, weak danmu] qualityId, streamIndex in
+            let selectedStream = streamIndex.flatMap { data.videoPlayURLInfo.dash.video.indices.contains($0) ? data.videoPlayURLInfo.dash.video[$0] : nil }
+            danmu?.setHighResolutionMode(qualityId >= 120 || Self.isHighResolutionStream(selectedStream))
             Task { @MainActor in
                 await playplugin?.switchQuality(to: qualityId, streamIndex: streamIndex)
             }
         }
-        playplugin.onPlayURLRefreshed = { [weak self, weak qualitySelector] info, index in
+        playplugin.onPlayURLRefreshed = { [weak self, weak qualitySelector, weak danmu] info, index in
             guard self?.loadGeneration == generation else { return }
             qualitySelector?.updatePlayURLInfo(info, activeStreamIndex: index)
+            let refreshedStream = BilibiliVideoResourceLoaderDelegate.primaryStream(from: info, maxQuality: nil, streamIndex: index)
+            danmu?.setHighResolutionMode(Self.isHighResolutionStream(refreshedStream))
         }
-        playplugin.onCompatibilityFallback = { [weak qualitySelector] streamIndex in
+        playplugin.onCompatibilityFallback = { [weak qualitySelector, weak danmu] streamIndex in
             qualitySelector?.syncExternalStreamIndex(streamIndex)
+            let fallbackStream = streamIndex.flatMap { data.videoPlayURLInfo.dash.video.indices.contains($0) ? data.videoPlayURLInfo.dash.video[$0] : nil }
+            danmu?.setHighResolutionMode(Self.isHighResolutionStream(fallbackStream))
         }
 
         plugins.append(qualitySelector)
@@ -516,6 +524,11 @@ class VideoPlayerViewModel {
         }
 
         return plugins
+    }
+
+    private static func isHighResolutionStream(_ stream: VideoPlayURLInfo.DashInfo.DashMediaInfo?) -> Bool {
+        guard let stream else { return false }
+        return stream.id >= 120 || (stream.width ?? 0) >= 3000 || (stream.height ?? 0) >= 1600
     }
 
     private var playContextMode: PlayContextMode {
