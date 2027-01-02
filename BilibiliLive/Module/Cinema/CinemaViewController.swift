@@ -31,7 +31,6 @@ struct CinemaSeason: Equatable {
     let title: String
     let cover: URL
     let destination: Destination
-    var seasonID: Int?
     let rating: String?
     let badge: String?
     let badgeImage: URL?
@@ -65,18 +64,20 @@ struct CinemaSeason: Equatable {
         } else {
             return nil
         }
-        if case let .season(id) = destination {
-            seasonID = id
-        } else {
-            seasonID = season
-        }
         title = name
         cover = url
-        rating = text(item["rating"])
+        let badgeRight = text(item["bottom_right_badge"]["text"])
+        let badgeRating = badgeRight.flatMap { value -> String? in
+            let number = value.hasSuffix("分") ? String(value.dropLast()) : value
+            guard number.range(of: "^[0-9]+([.][0-9]+)?$", options: .regularExpression) != nil,
+                  let score = Double(number), score > 0, score <= 10 else { return nil }
+            return number + "分"
+        }
+        rating = text(item["rating"]) ?? badgeRating
         badge = text(item["badge"]) ?? text(item["badge_info"]["text"])
         badgeImage = CinemaStyle.imageURL(text(item["img_badge"]))
         subtitle = text(item["sub_title"]) ?? text(item["play_title"]) ?? text(item["desc"])
-        episodeInfo = text(item["new_ep"]["index_show"]) ?? text(item["bottom_right_badge"]["text"])
+        episodeInfo = text(item["new_ep"]["index_show"]) ?? (badgeRating == nil ? badgeRight : nil)
     }
 }
 
@@ -85,16 +86,6 @@ private struct CachedCategory {
     let banners: [CinemaSeason]
     let hot: [CinemaSeason]
     let date = Date()
-
-    init(ranks: [CinemaSeason], banners: [CinemaSeason], hot: [CinemaSeason]) {
-        self.ranks = ranks
-        self.hot = hot
-        let top = Set(ranks.prefix(5).compactMap { $0.seasonID })
-        self.banners = banners.filter { banner in
-            guard let id = banner.seasonID else { return false }
-            return !top.contains(id)
-        }
-    }
 }
 
 final class CinemaViewController: UIViewController, BLTabBarContentVCProtocol {
@@ -104,10 +95,10 @@ final class CinemaViewController: UIViewController, BLTabBarContentVCProtocol {
 
     private static let categories = [
         RankCategoryInfo(title: "电影", rid: 2, isSeason: true),
+        RankCategoryInfo(title: "番剧", rid: 1, isSeason: true),
+        RankCategoryInfo(title: "综艺", rid: 7, isSeason: true),
         RankCategoryInfo(title: "电视剧", rid: 5, isSeason: true),
         RankCategoryInfo(title: "纪录片", rid: 3, isSeason: true),
-        RankCategoryInfo(title: "综艺", rid: 7, isSeason: true),
-        RankCategoryInfo(title: "番剧", rid: 1, isSeason: true),
         RankCategoryInfo(title: "国创", rid: 4, isSeason: true),
     ]
 
@@ -914,8 +905,7 @@ private enum CinemaFeed {
             if banner {
                 let module = modules.first { $0["style"].stringValue.hasPrefix("web_banner_") }
                 guard let module else { return [] }
-                let items = module["items"].arrayValue.compactMap { CinemaSeason($0, banner: true) }
-                return await resolveBannerSeasons(items)
+                return module["items"].arrayValue.compactMap { CinemaSeason($0, banner: true) }
             }
             // Skip the mixed 正在热播 module. The category-specific v_cards have portrait covers.
             let cards = modules.filter { $0["style"].string == "v_card" && $0["title"].string != "正在热播" }
@@ -929,31 +919,7 @@ private enum CinemaFeed {
         }
     }
 
-    // Episode-only links can use a campaign title unrelated to the season's rank title.
-    // Resolve just those IDs in parallel and retain the editorial order.
-    private static func resolveBannerSeasons(_ banners: [CinemaSeason]) async -> [CinemaSeason] {
-        await withTaskGroup(of: (Int, Int?).self) { group in
-            for (index, banner) in banners.enumerated() {
-                guard banner.seasonID == nil, case let .episode(ep) = banner.destination else { continue }
-                group.addTask {
-                    do {
-                        let info = try await request("view/web/season?ep_id=\(ep)", dataObj: "result")
-                        return (index, Int(info["season_id"].stringValue))
-                    } catch {
-                        if !Task.isCancelled { Logger.warn("Cinema episode \(ep) lookup failed") }
-                        return (index, nil)
-                    }
-                }
-            }
-            var resolved = banners
-            for await (index, id) in group {
-                if let id, id > 0 { resolved[index].seasonID = id }
-            }
-            return resolved
-        }
-    }
-
-    private static func request(_ path: String, dataObj: String = "data") async throws -> JSON {
+    private static func request(_ path: String) async throws -> JSON {
         // Use the app's anonymous session directly so switching tabs also cancels the HTTP task.
         try Task.checkCancellation()
         let bytes = try await RequestSessions.anonymous
@@ -963,6 +929,6 @@ private enum CinemaFeed {
         try Task.checkCancellation()
         let response = try JSON(data: bytes)
         guard response["code"].stringValue == "0" else { throw URLError(.badServerResponse) }
-        return response[dataObj]
+        return response["data"]
     }
 }
