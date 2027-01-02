@@ -3,48 +3,103 @@
 //  BilibiliLive
 //
 
+import Alamofire
+import Kingfisher
 import SnapKit
+import SwiftyJSON
 import UIKit
 
-struct CinemaSeason: Codable, Hashable {
-    struct NewEP: Codable, Hashable {
-        let cover: String
-        let index_show: String
+struct CinemaSeason: Equatable {
+    enum Destination: Equatable {
+        case season(Int)
+        case episode(Int)
+
+        init?(link: String) {
+            guard let parts = URLComponents(string: link),
+                  let host = parts.host?.lowercased(), host == "bilibili.com" || host.hasSuffix(".bilibili.com") else { return nil }
+            let path = parts.path.split(separator: "/")
+            guard path.count >= 2, path[path.count - 2] == "play", let slug = path.last,
+                  let id = Int(slug.dropFirst(2)), id > 0 else { return nil }
+            switch slug.prefix(2) {
+            case "ss": self = .season(id)
+            case "ep": self = .episode(id)
+            default: return nil
+            }
+        }
     }
 
     let title: String
     let cover: URL
-    let season_id: Int
-    let new_ep: NewEP
+    let destination: Destination
+    var seasonID: Int?
     let rating: String?
     let badge: String?
-    let ss_horizontal_cover: String?
+    let badgeImage: URL?
+    let subtitle: String?
+    let episodeInfo: String?
 
-    private enum CodingKeys: String, CodingKey {
-        case title, cover, season_id, new_ep, rating, badge, ss_horizontal_cover
+    init?(_ item: JSON, banner: Bool = false) {
+        func text(_ field: JSON) -> String? {
+            let value = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            return ["", "null", "undefined"].contains(value.lowercased()) ? nil : value
+        }
+        func positiveID(_ field: JSON) -> Int? {
+            guard let id = Int(field.stringValue), id > 0 else { return nil }
+            return id
+        }
+
+        let image = banner ? (text(item["big_cover"]) ?? text(item["cover"])) : text(item["cover"])
+        guard let name = text(item["title"]), let url = CinemaStyle.imageURL(image) else { return nil }
+        let link = Destination(link: item["link"].stringValue)
+        let season = positiveID(item["season_id"])
+        let episode = positiveID(item["ep_id"]) ?? positiveID(item["episode_id"])
+        // Honor editorial deep links. Never interpret an activity's item_id as a season.
+        if banner, let link {
+            destination = link
+        } else if let season {
+            destination = .season(season)
+        } else if let episode {
+            destination = .episode(episode)
+        } else if let link {
+            destination = link
+        } else {
+            return nil
+        }
+        if case let .season(id) = destination {
+            seasonID = id
+        } else {
+            seasonID = season
+        }
+        title = name
+        cover = url
+        rating = text(item["rating"])
+        badge = text(item["badge"]) ?? text(item["badge_info"]["text"])
+        badgeImage = CinemaStyle.imageURL(text(item["img_badge"]))
+        subtitle = text(item["sub_title"]) ?? text(item["play_title"]) ?? text(item["desc"])
+        episodeInfo = text(item["new_ep"]["index_show"]) ?? text(item["bottom_right_badge"]["text"])
     }
+}
 
-    init(from decoder: Decoder) throws {
-        let fields = try decoder.container(keyedBy: CodingKeys.self)
-        title = try fields.decode(String.self, forKey: .title)
-        cover = try fields.decode(URL.self, forKey: .cover)
-        season_id = try fields.decode(Int.self, forKey: .season_id)
-        new_ep = try fields.decode(NewEP.self, forKey: .new_ep)
-        rating = (try? fields.decode(String.self, forKey: .rating))
-            ?? (try? fields.decode(Double.self, forKey: .rating)).map { value in String(value) }
-        badge = try? fields.decode(String.self, forKey: .badge)
-        ss_horizontal_cover = try? fields.decode(String.self, forKey: .ss_horizontal_cover)
+private struct CachedCategory {
+    let ranks: [CinemaSeason]
+    let banners: [CinemaSeason]
+    let hot: [CinemaSeason]
+    let date = Date()
+
+    init(ranks: [CinemaSeason], banners: [CinemaSeason], hot: [CinemaSeason]) {
+        self.ranks = ranks
+        self.hot = hot
+        let top = Set(ranks.prefix(5).compactMap { $0.seasonID })
+        self.banners = banners.filter { banner in
+            guard let id = banner.seasonID else { return false }
+            return !top.contains(id)
+        }
     }
 }
 
 final class CinemaViewController: UIViewController, BLTabBarContentVCProtocol {
-    private struct CachedRank {
-        let items: [CinemaSeason]
-        let date: Date
-    }
-
-    private enum FocusZone {
-        case outside, categories, status, hero, chart, wall
+    private enum FocusZone: Equatable {
+        case outside, categories, status, hero, chart, hot, wall
     }
 
     private static let categories = [
@@ -56,12 +111,11 @@ final class CinemaViewController: UIViewController, BLTabBarContentVCProtocol {
         RankCategoryInfo(title: "国创", rid: 4, isSeason: true),
     ]
 
-    private static let heroCount = 5
     private static let chartCount = 10
     private static let wallColumns = 6
     private static let wallSpacing: CGFloat = 36
     private static let wallRowSpacing: CGFloat = 44
-    private static let wallRowHeight: CGFloat = 436
+    private static let wallRowHeight = CinemaPosterCell.cellHeight
     private static let reloadInterval: TimeInterval = 60 * 60
     private static let heroInterval: UInt64 = 8_000_000_000
 
@@ -73,7 +127,12 @@ final class CinemaViewController: UIViewController, BLTabBarContentVCProtocol {
     private let categoryStack = UIStackView()
     private var categoryPills = [CinemaPillControl]()
     private let statusView = CinemaStatusView()
-    private let mainView = UIView()
+    private let sections = UIStackView()
+    private let heroContainer = UIView()
+    private let heroBadge = UIImageView()
+    private let chartSection = UIView()
+    private let hotSection = UIView()
+    private let wallSection = UIView()
 
     private let heroInfoStack = UIStackView()
     private let heroTitleLabel = UILabel()
@@ -88,7 +147,9 @@ final class CinemaViewController: UIViewController, BLTabBarContentVCProtocol {
     private let pageControl = UIPageControl()
 
     private let chartTitleLabel = UILabel()
-    private let chartView = UICollectionView(frame: .zero, collectionViewLayout: CinemaViewController.makeChartLayout())
+    private let chartView = UICollectionView(frame: .zero, collectionViewLayout: CinemaViewController.makeShelfLayout(spacing: 24))
+    private let hotTitleLabel = UILabel()
+    private let hotView = UICollectionView(frame: .zero, collectionViewLayout: CinemaViewController.makeShelfLayout(spacing: CinemaViewController.wallSpacing))
     private let wallTitleLabel = UILabel()
     private let wallView = UICollectionView(frame: .zero, collectionViewLayout: CinemaViewController.makeWallLayout())
     private var wallHeight: Constraint?
@@ -101,7 +162,8 @@ final class CinemaViewController: UIViewController, BLTabBarContentVCProtocol {
     private let categoryGuide = UIFocusGuide()
     /// Hero controls <-> chart.
     private let heroGuide = UIFocusGuide()
-    /// Chart <-> a first wall row too short to sit under every chart card.
+    private let hotGuide = UIFocusGuide()
+    /// The last visible shelf above the wall changes with the response.
     private let wallGuide = UIFocusGuide()
     /// Empty space after the last poster -> last poster.
     private let wallTailGuide = UIFocusGuide()
@@ -111,40 +173,41 @@ final class CinemaViewController: UIViewController, BLTabBarContentVCProtocol {
     // MARK: - State
 
     private var selectedCategory = 0
-    private var cache = [Int: CachedRank]()
-    private var items = [CinemaSeason]()
+    private var cache = [Int: CachedCategory]()
+    private var heroItems = [CinemaSeason]()
+    private var hotItems = [CinemaSeason]()
     private var chartItems = [CinemaSeason]()
     private var wallItems = [CinemaSeason]()
     private var heroIndex = 0
-    private var synopses = [Int: String]()
     private var focusZone = FocusZone.outside
     private var isOnScreen = false
 
     private var loadTask: Task<Void, Never>?
-    private var synopsisTask: Task<Void, Never>?
     private var rotationTask: Task<Void, Never>?
 
-    private var heroItems: ArraySlice<CinemaSeason> { items.prefix(Self.heroCount) }
     private var category: RankCategoryInfo { Self.categories[selectedCategory] }
 
     override var preferredFocusEnvironments: [UIFocusEnvironment] {
         guard isViewLoaded, !categoryPills.isEmpty else { return super.preferredFocusEnvironments }
         var targets = [UIFocusEnvironment]()
-        if let target = contentFocusTarget { targets.append(target) }
+        if focusZone == .wall, !wallSection.isHidden { targets.append(wallView) }
+        if focusZone == .hot, !hotSection.isHidden { targets.append(hotView) }
+        if focusZone == .chart, !chartSection.isHidden { targets.append(chartView) }
+        if contentHasFocus, let target = contentFocusTarget { targets.append(target) }
         targets.append(categoryPills[selectedCategory])
         return targets
     }
 
     /// The control right below the pills, if the current state has one.
     private var contentFocusTarget: UIFocusEnvironment? {
-        if !mainView.isHidden { return playButton }
+        if !heroContainer.isHidden { return playButton }
+        if !chartSection.isHidden { return chartView }
         if !statusView.isHidden, statusView.showsRetry { return statusView.retryButton }
         return nil
     }
 
     deinit {
         loadTask?.cancel()
-        synopsisTask?.cancel()
         rotationTask?.cancel()
     }
 
@@ -157,11 +220,13 @@ final class CinemaViewController: UIViewController, BLTabBarContentVCProtocol {
         setupScaffold()
         setupCategories()
         setupHero()
-        setupChart()
+        setupShelf(chartSection, title: chartTitleLabel, collection: chartView, ranked: true)
+        setupShelf(hotSection, title: hotTitleLabel, collection: hotView, ranked: false)
         setupWall()
         setupFocusGuides()
         setContentScrollView(scrollView)
         selectCategory(0)
+        NotificationCenter.default.addObserver(self, selector: #selector(restartRotation), name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(didBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil)
     }
 
@@ -203,7 +268,7 @@ final class CinemaViewController: UIViewController, BLTabBarContentVCProtocol {
         load(force: true)
     }
 
-    private func isStale(_ cached: CachedRank) -> Bool {
+    private func isStale(_ cached: CachedCategory) -> Bool {
         Date().timeIntervalSince(cached.date) > Self.reloadInterval
     }
 
@@ -221,7 +286,7 @@ final class CinemaViewController: UIViewController, BLTabBarContentVCProtocol {
         loadTask = nil
         let rid = category.rid
         if let cached = cache[rid] {
-            showItems(cached.items)
+            showItems(cached)
             if !force, !isStale(cached) { return }
         } else {
             showStatus(.loading)
@@ -229,7 +294,7 @@ final class CinemaViewController: UIViewController, BLTabBarContentVCProtocol {
 
         loadTask = Task { [weak self] in
             do {
-                let result = try await WebRequest.requestCinemaRank(for: rid)
+                let result = try await CinemaFeed.load(rid)
                 guard !Task.isCancelled, let self else { return }
                 self.loadTask = nil
                 self.didLoad(result, rid: rid)
@@ -245,17 +310,17 @@ final class CinemaViewController: UIViewController, BLTabBarContentVCProtocol {
         }
     }
 
-    private func didLoad(_ result: [CinemaSeason], rid: Int) {
-        guard !result.isEmpty else {
+    private func didLoad(_ result: CachedCategory, rid: Int) {
+        guard !result.ranks.isEmpty else {
             if let cached = cache[rid] {
                 // Keep the last good list and wait a full interval before asking again.
-                cache[rid] = CachedRank(items: cached.items, date: Date())
+                cache[rid] = CachedCategory(ranks: cached.ranks, banners: cached.banners, hot: cached.hot)
             } else {
                 showStatus(.empty("「\(category.title)」榜单暂时没有内容"))
             }
             return
         }
-        cache[rid] = CachedRank(items: result, date: Date())
+        cache[rid] = result
         showItems(result)
     }
 
@@ -263,43 +328,60 @@ final class CinemaViewController: UIViewController, BLTabBarContentVCProtocol {
 
     private func showStatus(_ state: CinemaStatusView.State) {
         let hadFocus = contentHasFocus
-        items = []
-        synopsisTask?.cancel()
+        heroItems = []
+        chartItems = []
+        hotItems = []
+        wallItems = []
         backdropView.show(nil)
-        mainView.isHidden = true
+        clearHeroBadge()
+        for collection in [chartView, hotView, wallView] {
+            collection.reloadData()
+        }
+        for section in [heroContainer, chartSection, hotSection, wallSection] {
+            section.isHidden = true
+        }
         statusView.isHidden = false
         statusView.apply(state)
         finishStateChange(hadFocus: hadFocus)
     }
 
-    private func showItems(_ newItems: [CinemaSeason]) {
-        guard mainView.isHidden || newItems != items else { return }
-        let hadStatusFocus = focusZone == .status
-        items = newItems
-        chartItems = Array(newItems.prefix(Self.chartCount))
-        wallItems = Array(newItems.dropFirst(Self.chartCount))
-
+    private func showItems(_ content: CachedCategory) {
+        let chart = Array(content.ranks.prefix(Self.chartCount))
+        let wall = Array(content.ranks.dropFirst(Self.chartCount))
+        guard !statusView.isHidden || chart != chartItems || wall != wallItems ||
+            content.hot != hotItems || content.banners != heroItems else { return }
+        let hadFocus = contentHasFocus
+        chartItems = chart
+        wallItems = wall
+        hotItems = content.hot
+        heroItems = content.banners
         statusView.stop()
         statusView.isHidden = true
-        mainView.isHidden = false
+        heroContainer.isHidden = heroItems.isEmpty
+        chartSection.isHidden = false
+        hotSection.isHidden = hotItems.isEmpty
+        wallSection.isHidden = wallItems.isEmpty
 
-        chartView.reloadData()
-        chartView.setContentOffset(.zero, animated: false)
-        wallView.reloadData()
-        wallTitleLabel.isHidden = wallItems.isEmpty
-        wallView.isHidden = wallItems.isEmpty
+        for collection in [chartView, hotView, wallView] {
+            collection.reloadData()
+            collection.setContentOffset(.zero, animated: false)
+        }
         let rows = CGFloat(wallRows)
-        let height: CGFloat = max(rows * (Self.wallRowHeight + Self.wallRowSpacing) - Self.wallRowSpacing, 0)
-        wallHeight?.update(offset: height)
+        wallHeight?.update(offset: max(rows * (Self.wallRowHeight + Self.wallRowSpacing) - Self.wallRowSpacing, 0))
 
         pagerStack.isHidden = heroItems.count < 2
         pageControl.numberOfPages = heroItems.count
-        showHero(0, animated: false)
+        if heroItems.isEmpty {
+            backdropView.show(nil)
+            clearHeroBadge()
+        } else {
+            showHero(0, animated: false)
+        }
 
         view.layoutIfNeeded()
         updateWallTailGuide()
         updateWallPosters()
-        finishStateChange(hadFocus: hadStatusFocus)
+        finishStateChange(hadFocus: hadFocus)
     }
 
     private func finishStateChange(hadFocus: Bool) {
@@ -312,7 +394,7 @@ final class CinemaViewController: UIViewController, BLTabBarContentVCProtocol {
 
     private var contentHasFocus: Bool {
         switch focusZone {
-        case .status, .hero, .chart, .wall:
+        case .status, .hero, .chart, .hot, .wall:
             return true
         case .outside, .categories:
             return false
@@ -321,52 +403,45 @@ final class CinemaViewController: UIViewController, BLTabBarContentVCProtocol {
 
     private func openDetail(_ season: CinemaSeason) {
         guard presentedViewController == nil else { return }
-        VideoDetailViewController.create(seasonId: season.season_id).present(from: self)
+        switch season.destination {
+        case let .season(id):
+            VideoDetailViewController.create(seasonId: id).present(from: self)
+        case let .episode(id):
+            VideoDetailViewController.create(epid: id).present(from: self)
+        }
     }
 
     // MARK: - Hero
 
+    private func clearHeroBadge() {
+        heroBadge.kf.cancelDownloadTask()
+        heroBadge.kf.setImage(with: nil as URL?)
+    }
+
     private func showHero(_ index: Int, animated: Bool) {
         guard heroItems.indices.contains(index) else { return }
         heroIndex = index
-        let season = items[index]
-        backdropView.show(season.cinemaHeroURL)
+        let season = heroItems[index]
+        backdropView.show(season.cover)
         pageControl.currentPage = index
         pageLabel.text = "\(index + 1) / \(heroItems.count)"
         playButton.accessibilityLabel = "立即查看，" + season.title
+        heroBadge.kf.cancelDownloadTask()
+        heroBadge.kf.setImage(with: season.badgeImage)
+        heroBadge.isHidden = season.badgeImage == nil
 
-        let updates: () -> Void = {
+        let updates: () -> Void = { [weak self] in
+            guard let self else { return }
             self.heroTitleLabel.text = season.title
-            self.heroMetaLabel.attributedText = season.cinemaMeta(font: .systemFont(ofSize: 28, weight: .semibold),
-                                                                  category: self.category.title,
-                                                                  includesBadge: true)
-            self.heroSynopsisLabel.text = self.synopses[season.season_id]
+            self.heroMetaLabel.text = season.badge
+            self.heroMetaLabel.isHidden = season.badge == nil || season.badgeImage != nil
+            self.heroSynopsisLabel.text = season.subtitle
+            self.heroSynopsisLabel.isHidden = season.subtitle == nil
         }
-        if animated {
-            UIView.transition(with: heroInfoStack, duration: 0.2, options: [.transitionCrossDissolve], animations: updates)
+        if animated, !UIAccessibility.isReduceMotionEnabled {
+            UIView.transition(with: heroInfoStack, duration: 0.2, options: [.transitionCrossDissolve, .beginFromCurrentState], animations: updates)
         } else {
             updates()
-        }
-        loadSynopsis(for: season.season_id)
-    }
-
-    /// The rank list has no synopsis, so it is filled in from the season endpoint when available.
-    private func loadSynopsis(for seasonID: Int) {
-        synopsisTask?.cancel()
-        synopsisTask = nil
-        guard synopses[seasonID] == nil else { return }
-        synopsisTask = Task { [weak self] in
-            // Skips the request while the user is flipping through pages.
-            try? await Task.sleep(nanoseconds: 250_000_000)
-            guard !Task.isCancelled else { return }
-            guard let text = try? await WebRequest.requestCinemaSynopsis(seasonID: seasonID) else { return }
-            guard !Task.isCancelled, let self else { return }
-            self.synopses[seasonID] = text
-            guard self.heroItems.indices.contains(self.heroIndex),
-                  self.items[self.heroIndex].season_id == seasonID else { return }
-            UIView.transition(with: self.heroSynopsisLabel, duration: 0.2, options: [.transitionCrossDissolve], animations: {
-                self.heroSynopsisLabel.text = text
-            })
         }
     }
 
@@ -377,10 +452,10 @@ final class CinemaViewController: UIViewController, BLTabBarContentVCProtocol {
         restartRotation()
     }
 
-    private func restartRotation() {
+    @objc private func restartRotation() {
         rotationTask?.cancel()
         rotationTask = nil
-        guard isOnScreen, !mainView.isHidden, heroItems.count > 1, !UIAccessibility.isReduceMotionEnabled else { return }
+        guard isOnScreen, !heroContainer.isHidden, heroItems.count > 1, !UIAccessibility.isReduceMotionEnabled else { return }
         rotationTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: Self.heroInterval)
@@ -392,7 +467,7 @@ final class CinemaViewController: UIViewController, BLTabBarContentVCProtocol {
 
     /// Never swaps the title under a user who is about to press the hero button or is browsing below it.
     private func rotateHeroIfIdle() {
-        guard presentedViewController == nil, focusZone == .outside || focusZone == .categories, scrolledDistance < 120 else { return }
+        guard presentedViewController == nil, focusZone == .outside || focusZone == .categories, scrolledDistance < 1, !UIAccessibility.isReduceMotionEnabled else { return }
         let count = heroItems.count
         guard count > 1 else { return }
         showHero((heroIndex + 1) % count, animated: true)
@@ -404,13 +479,8 @@ final class CinemaViewController: UIViewController, BLTabBarContentVCProtocol {
         scrollView.contentOffset.y + scrollView.adjustedContentInset.top
     }
 
-    private func updateBackdropFade() {
-        let progress = min(max(scrolledDistance / 700, 0), 1)
-        backdropView.alpha = 1 - progress * 0.85
-    }
-
     private func updateWallPosters() {
-        guard !mainView.isHidden, !wallItems.isEmpty else { return }
+        guard !wallSection.isHidden, !wallItems.isEmpty else { return }
         for case let cell as CinemaPosterCell in wallView.visibleCells {
             cell.setPosterActive(isNearScreen(cell))
         }
@@ -440,6 +510,7 @@ final class CinemaViewController: UIViewController, BLTabBarContentVCProtocol {
         if focused.isDescendant(of: statusView) { return .status }
         if focused.isDescendant(of: heroControls) { return .hero }
         if focused.isDescendant(of: chartView) { return .chart }
+        if focused.isDescendant(of: hotView) { return .hot }
         if focused.isDescendant(of: wallView) { return .wall }
         return .outside
     }
@@ -447,34 +518,34 @@ final class CinemaViewController: UIViewController, BLTabBarContentVCProtocol {
     private func updateFocusGuides() {
         guard !categoryPills.isEmpty else { return }
         let selectedPill = categoryPills[selectedCategory]
-        let showsContent = !mainView.isHidden
+        let showsContent = !chartSection.isHidden
 
         // Only active from the tab bar; otherwise it would stop pills from moving up to it.
         entryGuide.isEnabled = focusZone == .outside
         entryGuide.preferredFocusEnvironments = [selectedPill]
 
-        if focusZone != .categories {
-            categoryGuide.isEnabled = true
-            categoryGuide.preferredFocusEnvironments = [selectedPill]
-        } else if let target = contentFocusTarget {
-            categoryGuide.isEnabled = true
+        categoryGuide.isEnabled = focusZone != .categories || contentFocusTarget != nil
+        if focusZone == .categories, let target = contentFocusTarget {
             categoryGuide.preferredFocusEnvironments = [target]
         } else {
-            categoryGuide.isEnabled = false
+            categoryGuide.preferredFocusEnvironments = [selectedPill]
         }
 
-        heroGuide.isEnabled = showsContent
+        heroGuide.isEnabled = showsContent && !heroContainer.isHidden
         heroGuide.preferredFocusEnvironments = focusZone == .hero ? [chartView] : [playButton]
+        hotGuide.isEnabled = showsContent && !hotSection.isHidden
+        hotGuide.preferredFocusEnvironments = focusZone == .chart ? [hotView] : [chartView]
+        let aboveWall = hotSection.isHidden ? chartView : hotView
+        wallGuide.isEnabled = showsContent && !wallSection.isHidden
+        wallGuide.preferredFocusEnvironments = focusZone == .wall ? [aboveWall] : [wallView]
 
-        wallGuide.isEnabled = showsContent && !wallItems.isEmpty && wallItems.count < Self.wallColumns
-        wallGuide.preferredFocusEnvironments = focusZone == .wall ? [chartView] : [wallView]
-
-        let lastItem = IndexPath(item: wallItems.count - 1, section: 0)
-        if showsContent, focusZone == .wall, hasWallTail, let lastCell = wallView.cellForItem(at: lastItem) {
+        if showsContent, focusZone == .wall, hasWallTail,
+           let lastCell = wallView.cellForItem(at: IndexPath(item: wallItems.count - 1, section: 0)) {
             wallTailGuide.isEnabled = true
             wallTailGuide.preferredFocusEnvironments = [lastCell]
         } else {
             wallTailGuide.isEnabled = false
+            wallTailGuide.preferredFocusEnvironments = []
         }
     }
 
@@ -500,10 +571,10 @@ final class CinemaViewController: UIViewController, BLTabBarContentVCProtocol {
 // MARK: - Layout
 
 private extension CinemaViewController {
-    static func makeChartLayout() -> UICollectionViewLayout {
+    static func makeShelfLayout(spacing: CGFloat) -> UICollectionViewLayout {
         let layout = UICollectionViewFlowLayout()
         layout.scrollDirection = .horizontal
-        layout.minimumLineSpacing = 24
+        layout.minimumLineSpacing = spacing
         layout.minimumInteritemSpacing = 0
         layout.sectionInset = UIEdgeInsets(top: 0, left: CinemaStyle.margin, bottom: 0, right: CinemaStyle.margin)
         return layout
@@ -531,11 +602,6 @@ private extension CinemaViewController {
     }
 
     func setupScaffold() {
-        view.addSubview(backdropView)
-        backdropView.snp.makeConstraints { make in
-            make.edges.equalToSuperview()
-        }
-
         view.addSubview(scrollView)
         scrollView.delegate = self
         scrollView.alwaysBounceVertical = true
@@ -562,22 +628,22 @@ private extension CinemaViewController {
             make.height.equalTo(CinemaStyle.pillHeight)
         }
 
-        contentView.addSubview(statusView)
-        statusView.snp.makeConstraints { make in
-            make.top.equalTo(categoryStack.snp.bottom)
+        contentView.addSubview(sections)
+        sections.axis = .vertical
+        sections.snp.makeConstraints { make in
+            make.top.equalTo(categoryStack.snp.bottom).offset(16)
             make.leading.trailing.equalToSuperview()
-            make.height.equalTo(884)
-            make.bottom.lessThanOrEqualToSuperview()
+            make.bottom.equalToSuperview().offset(-60)
+        }
+        for section in [statusView, heroContainer, chartSection, hotSection, wallSection] {
+            sections.addArrangedSubview(section)
+            section.isHidden = true
+        }
+        statusView.snp.makeConstraints { make in
+            make.height.equalTo(884).priority(999)
         }
         statusView.retryButton.onSelect = { [weak self] in
             self?.load(force: true)
-        }
-
-        contentView.addSubview(mainView)
-        mainView.isHidden = true
-        mainView.snp.makeConstraints { make in
-            make.top.equalTo(categoryStack.snp.bottom)
-            make.leading.trailing.bottom.equalToSuperview()
         }
     }
 
@@ -593,44 +659,45 @@ private extension CinemaViewController {
     }
 
     func setupHero() {
-        heroTitleLabel.font = .systemFont(ofSize: 76, weight: .heavy)
-        heroTitleLabel.textColor = CinemaStyle.textPrimary
-        heroTitleLabel.numberOfLines = 2
-        heroTitleLabel.adjustsFontSizeToFitWidth = true
-        heroTitleLabel.minimumScaleFactor = 0.6
-        heroMetaLabel.numberOfLines = 1
+        heroContainer.snp.makeConstraints { make in
+            make.height.equalTo(540).priority(999)
+        }
+        heroContainer.addSubview(backdropView)
+        backdropView.snp.makeConstraints { make in
+            make.edges.equalToSuperview()
+        }
 
-        heroSynopsisLabel.font = .systemFont(ofSize: 26, weight: .regular)
+        heroBadge.contentMode = .scaleAspectFit
+        heroBadge.snp.makeConstraints { make in
+            make.width.equalTo(112)
+            make.height.equalTo(36).priority(999)
+        }
+        heroMetaLabel.font = .systemFont(ofSize: 23, weight: .semibold)
+        heroMetaLabel.textColor = CinemaStyle.textPrimary
+        heroTitleLabel.font = .systemFont(ofSize: 54, weight: .bold)
+        heroTitleLabel.textColor = CinemaStyle.textPrimary
+        heroTitleLabel.adjustsFontSizeToFitWidth = true
+        heroTitleLabel.minimumScaleFactor = 0.65
+        heroSynopsisLabel.font = .systemFont(ofSize: 26, weight: .medium)
         heroSynopsisLabel.textColor = CinemaStyle.textSecondary
-        heroSynopsisLabel.numberOfLines = 2
-        // Fixed slot, so a synopsis arriving late never moves the title.
-        let synopsisSlot = UIView()
-        synopsisSlot.addSubview(heroSynopsisLabel)
-        heroSynopsisLabel.snp.makeConstraints { make in
-            make.top.leading.trailing.equalToSuperview()
-            make.bottom.lessThanOrEqualToSuperview()
-        }
-        synopsisSlot.snp.makeConstraints { make in
-            make.height.equalTo(68)
-        }
 
         heroInfoStack.axis = .vertical
-        heroInfoStack.spacing = 14
-        heroInfoStack.addArrangedSubview(heroTitleLabel)
-        heroInfoStack.addArrangedSubview(heroMetaLabel)
-        heroInfoStack.addArrangedSubview(synopsisSlot)
-        mainView.addSubview(heroInfoStack)
-        mainView.addSubview(heroControls)
+        heroInfoStack.alignment = .leading
+        heroInfoStack.spacing = 8
+        for label in [heroBadge, heroMetaLabel, heroTitleLabel, heroSynopsisLabel] as [UIView] {
+            heroInfoStack.addArrangedSubview(label)
+        }
+        heroContainer.addSubview(heroInfoStack)
+        heroContainer.addSubview(heroControls)
         heroControls.snp.makeConstraints { make in
-            make.top.equalToSuperview().offset(360)
+            make.bottom.equalToSuperview().offset(-32)
             make.leading.trailing.equalToSuperview().inset(CinemaStyle.margin)
             make.height.equalTo(CinemaStyle.actionHeight)
         }
         heroInfoStack.snp.makeConstraints { make in
-            make.leading.equalToSuperview().offset(CinemaStyle.margin)
+            make.leading.equalTo(heroControls)
             make.width.equalTo(1060)
-            make.top.greaterThanOrEqualToSuperview().offset(20)
-            make.bottom.equalTo(heroControls.snp.top).offset(-22)
+            make.bottom.equalTo(heroControls.snp.top).offset(-20)
         }
 
         heroControls.addSubview(playButton)
@@ -639,7 +706,7 @@ private extension CinemaViewController {
         }
         playButton.onSelect = { [weak self] in
             guard let self, self.heroItems.indices.contains(self.heroIndex) else { return }
-            self.openDetail(self.items[self.heroIndex])
+            self.openDetail(self.heroItems[self.heroIndex])
         }
 
         pageLabel.font = .monospacedDigitSystemFont(ofSize: 28, weight: .semibold)
@@ -669,51 +736,51 @@ private extension CinemaViewController {
         }
     }
 
-    func setupChart() {
-        styleSectionTitle(chartTitleLabel, text: "热播榜")
-        mainView.addSubview(chartTitleLabel)
-        chartTitleLabel.snp.makeConstraints { make in
-            make.top.equalTo(heroControls.snp.bottom).offset(34)
-            make.leading.equalToSuperview().offset(CinemaStyle.margin)
-            make.height.equalTo(44)
+    func setupShelf(_ section: UIView, title: UILabel, collection: UICollectionView, ranked: Bool) {
+        setupSection(section, title: title, text: ranked ? "热播榜" : "正在热播", collection: collection)
+        if ranked {
+            collection.register(CinemaRankCell.self, forCellWithReuseIdentifier: "rank")
+        } else {
+            collection.register(CinemaPosterCell.self, forCellWithReuseIdentifier: "poster")
         }
-
-        prepare(chartView)
-        chartView.register(CinemaRankCell.self, forCellWithReuseIdentifier: "rank")
-        mainView.addSubview(chartView)
-        chartView.snp.makeConstraints { make in
-            make.top.equalTo(chartTitleLabel.snp.bottom).offset(22)
+        collection.snp.makeConstraints { make in
             make.leading.trailing.equalToSuperview()
-            make.height.equalTo(CinemaRankCell.cellHeight)
+            make.height.equalTo(CinemaPosterCell.cellHeight)
         }
     }
 
     func setupWall() {
-        styleSectionTitle(wallTitleLabel, text: "全部榜单")
-        mainView.addSubview(wallTitleLabel)
-        wallTitleLabel.snp.makeConstraints { make in
-            make.top.equalTo(chartView.snp.bottom).offset(48)
+        setupSection(wallSection, title: wallTitleLabel, text: "全部榜单", collection: wallView)
+        wallView.isScrollEnabled = false
+        wallView.register(CinemaPosterCell.self, forCellWithReuseIdentifier: "poster")
+        wallView.snp.makeConstraints { make in
+            make.leading.trailing.equalToSuperview().inset(CinemaStyle.margin)
+            wallHeight = make.height.equalTo(0).constraint
+        }
+    }
+
+    func setupSection(_ section: UIView, title: UILabel, text: String, collection: UICollectionView) {
+        styleSectionTitle(title, text: text)
+        section.addSubview(title)
+        title.snp.makeConstraints { make in
+            make.top.equalToSuperview().offset(36)
             make.leading.equalToSuperview().offset(CinemaStyle.margin)
             make.height.equalTo(44)
         }
-
-        prepare(wallView)
-        wallView.isScrollEnabled = false
-        wallView.register(CinemaPosterCell.self, forCellWithReuseIdentifier: "poster")
-        mainView.addSubview(wallView)
-        wallView.snp.makeConstraints { make in
-            make.top.equalTo(wallTitleLabel.snp.bottom).offset(28)
-            make.leading.trailing.equalToSuperview().inset(CinemaStyle.margin)
-            wallHeight = make.height.equalTo(0).constraint
-            make.bottom.equalToSuperview().offset(-60)
+        prepare(collection)
+        section.addSubview(collection)
+        collection.snp.makeConstraints { make in
+            make.top.equalTo(title.snp.bottom).offset(26)
+            // Allow the vertical stack to collapse this entire section.
+            make.bottom.equalToSuperview().priority(999)
         }
     }
 
     func setupFocusGuides() {
-        for guide in [entryGuide, categoryGuide, heroGuide, wallGuide, wallTailGuide] {
+        for guide in [entryGuide, categoryGuide, heroGuide, hotGuide, wallGuide, wallTailGuide] {
             contentView.addLayoutGuide(guide)
         }
-        for guide in [entryGuide, categoryGuide, heroGuide, wallGuide] {
+        for guide in [entryGuide, categoryGuide, heroGuide, hotGuide, wallGuide] {
             NSLayoutConstraint.activate([
                 guide.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
                 guide.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
@@ -730,6 +797,8 @@ private extension CinemaViewController {
             categoryGuide.heightAnchor.constraint(equalToConstant: 12),
             heroGuide.topAnchor.constraint(equalTo: chartTitleLabel.topAnchor),
             heroGuide.bottomAnchor.constraint(equalTo: chartTitleLabel.bottomAnchor),
+            hotGuide.topAnchor.constraint(equalTo: hotTitleLabel.topAnchor),
+            hotGuide.bottomAnchor.constraint(equalTo: hotTitleLabel.bottomAnchor),
             wallGuide.topAnchor.constraint(equalTo: wallTitleLabel.topAnchor),
             wallGuide.bottomAnchor.constraint(equalTo: wallTitleLabel.bottomAnchor),
             tailLeading,
@@ -762,7 +831,12 @@ private extension CinemaViewController {
 
 extension CinemaViewController: UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
-        collectionView === chartView ? chartItems.count : wallItems.count
+        items(in: collectionView).count
+    }
+
+    private func items(in collection: UICollectionView) -> [CinemaSeason] {
+        if collection === chartView { return chartItems }
+        return collection === hotView ? hotItems : wallItems
     }
 
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
@@ -775,8 +849,10 @@ extension CinemaViewController: UICollectionViewDataSource, UICollectionViewDele
             return cell
         }
         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "poster", for: indexPath)
-        if let cell = cell as? CinemaPosterCell, wallItems.indices.contains(indexPath.item) {
-            cell.configure(season: wallItems[indexPath.item])
+        let source = items(in: collectionView)
+        if let cell = cell as? CinemaPosterCell, source.indices.contains(indexPath.item) {
+            cell.configure(season: source[indexPath.item], showsSubtitle: collectionView === hotView)
+            if collectionView === hotView { cell.setPosterActive(true) }
         }
         return cell
     }
@@ -787,39 +863,106 @@ extension CinemaViewController: UICollectionViewDataSource, UICollectionViewDele
     }
 
     func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize {
-        CGSize(width: CinemaRankCell.cellWidth(rank: indexPath.item + 1), height: CinemaRankCell.cellHeight)
+        let width = collectionView === chartView ? CinemaRankCell.cellWidth(rank: indexPath.item + 1) : CinemaPosterCell.posterWidth
+        return CGSize(width: width, height: CinemaPosterCell.cellHeight)
     }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        let source = collectionView === chartView ? chartItems : wallItems
+        let source = items(in: collectionView)
         guard source.indices.contains(indexPath.item) else { return }
         openDetail(source[indexPath.item])
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard scrollView === self.scrollView else { return }
-        updateBackdropFade()
         updateWallPosters()
     }
 }
 
-// MARK: - Synopsis
+// MARK: - Public PGC feeds
 
-private extension WebRequest {
-    static func requestCinemaRank(for category: Int) async throws -> [CinemaSeason] {
-        struct Resp: Decodable {
-            let list: [CinemaSeason]
-        }
-        let res: Resp = try await request(url: "https://api.bilibili.com/pgc/web/rank/list", parameters: ["day": 3, "season_type": category], dataObj: "result")
-        return res.list
+private enum CinemaFeed {
+    static func load(_ rid: Int) async throws -> CachedCategory {
+        let animation = rid == 1 || rid == 4
+        async let banners = optionalItems(path: bannerPath(rid), rid: rid, banner: true)
+        async let hot = optionalItems(path: "page/pc/\(animation ? "bangumi" : "cinema")/tab", rid: rid, banner: false)
+        let data = try await request("season/rank/web/list?day=3&season_type=\(rid)")
+        guard let list = data["list"].array else { throw URLError(.cannotParseResponse) }
+        let ranks = list.compactMap { CinemaSeason($0) }
+        guard !ranks.isEmpty else { return CachedCategory(ranks: [], banners: [], hot: []) }
+        let (artwork, shelf) = await (banners, hot)
+        return CachedCategory(ranks: ranks, banners: artwork, hot: shelf)
     }
 
-    static func requestCinemaSynopsis(seasonID: Int) async throws -> String {
-        struct Resp: Codable {
-            let evaluate: String?
+    private static func bannerPath(_ rid: Int) -> String {
+        switch rid {
+        case 1, 4:
+            // The desktop anime and guochuang pages request this variant for web_banner_v4.
+            let name = rid == 1 ? "anime" : "guochuang"
+            return "page/web/v3?name=\(name)&abtest_key=ogv_channel_page_26_9&abtest_result=1"
+        case 5: return "page/web/v2?name=tv"
+        case 3: return "page/web/v2?name=documentary"
+        case 7: return "page/web/v2?name=variety"
+        default: return "page/web/v2?name=movie"
         }
-        let resp: Resp = try await request(url: "https://api.bilibili.com/pgc/view/web/season", parameters: ["season_id": seasonID], dataObj: "result")
-        let text = resp.evaluate ?? ""
-        return text.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    private static func optionalItems(path: String, rid: Int, banner: Bool) async -> [CinemaSeason] {
+        do {
+            let data = try await request(path)
+            let modules = data["modules"].arrayValue
+            if banner {
+                let module = modules.first { $0["style"].stringValue.hasPrefix("web_banner_") }
+                guard let module else { return [] }
+                let items = module["items"].arrayValue.compactMap { CinemaSeason($0, banner: true) }
+                return await resolveBannerSeasons(items)
+            }
+            // Skip the mixed 正在热播 module. The category-specific v_cards have portrait covers.
+            let cards = modules.filter { $0["style"].string == "v_card" && $0["title"].string != "正在热播" }
+            return cards.flatMap { $0["items"].arrayValue }.compactMap { item -> CinemaSeason? in
+                guard item["season_type"].intValue == rid, item["is_preview"].intValue == 0 else { return nil }
+                return CinemaSeason(item)
+            }
+        } catch {
+            if !Task.isCancelled { Logger.warn("Cinema \(rid) optional feed failed: \(path)") }
+            return []
+        }
+    }
+
+    // Episode-only links can use a campaign title unrelated to the season's rank title.
+    // Resolve just those IDs in parallel and retain the editorial order.
+    private static func resolveBannerSeasons(_ banners: [CinemaSeason]) async -> [CinemaSeason] {
+        await withTaskGroup(of: (Int, Int?).self) { group in
+            for (index, banner) in banners.enumerated() {
+                guard banner.seasonID == nil, case let .episode(ep) = banner.destination else { continue }
+                group.addTask {
+                    do {
+                        let info = try await request("view/web/season?ep_id=\(ep)", dataObj: "result")
+                        return (index, Int(info["season_id"].stringValue))
+                    } catch {
+                        if !Task.isCancelled { Logger.warn("Cinema episode \(ep) lookup failed") }
+                        return (index, nil)
+                    }
+                }
+            }
+            var resolved = banners
+            for await (index, id) in group {
+                if let id, id > 0 { resolved[index].seasonID = id }
+            }
+            return resolved
+        }
+    }
+
+    private static func request(_ path: String, dataObj: String = "data") async throws -> JSON {
+        // Use the app's anonymous session directly so switching tabs also cancels the HTTP task.
+        try Task.checkCancellation()
+        let bytes = try await RequestSessions.anonymous
+            .request("https://api.bilibili.com/pgc/" + path, headers: ["User-Agent": Keys.userAgent, "Referer": Keys.referer])
+            .validate(statusCode: 200..<300)
+            .serializingData(automaticallyCancelling: true).value
+        try Task.checkCancellation()
+        let response = try JSON(data: bytes)
+        guard response["code"].stringValue == "0" else { throw URLError(.badServerResponse) }
+        return response[dataObj]
     }
 }

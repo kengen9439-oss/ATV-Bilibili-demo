@@ -31,53 +31,32 @@ enum CinemaStyle {
         }
     }
 
-    /// Asks the image CDN for a size that fits the slot instead of decoding the full original.
-    static func imageURL(_ raw: String?, width: Int, height: Int) -> URL? {
-        guard let raw, !raw.isEmpty else { return nil }
-        var text = raw
+    /// Preserve the original image path, query and encoding.
+    static func imageURL(_ raw: String?) -> URL? {
+        guard var text = raw else { return nil }
         if text.hasPrefix("//") {
             text = "https:" + text
         } else if text.hasPrefix("http://") {
             text = "https://" + String(text.dropFirst("http://".count))
         }
-        if text.contains(".hdslb.com/"), !text.contains("@") {
-            text += "@\(width)w_\(height)h_1c.jpg"
-        }
-        return URL(string: text)
+        guard let url = URL(string: text), url.scheme == "https", url.host?.isEmpty == false else { return nil }
+        return url
     }
 }
 
 extension CinemaSeason {
-    private var ratingText: String? {
-        guard let rating, !rating.isEmpty else { return nil }
-        return rating
-    }
-
-    var cinemaPosterURL: URL? {
-        CinemaStyle.imageURL(cover.absoluteString, width: 480, height: 640)
-    }
-
-    var cinemaHeroURL: URL? {
-        let wide = [ss_horizontal_cover, new_ep.cover].compactMap { $0 }.first { !$0.isEmpty }
-        return CinemaStyle.imageURL(wide ?? cover.absoluteString, width: 1920, height: 1080)
-    }
-
-    /// "9.6分 · 电影 · 大会员 · 更新至第12话", with the score highlighted.
-    func cinemaMeta(font: UIFont, category: String? = nil, includesBadge: Bool = false) -> NSAttributedString {
+    func cinemaMeta(font: UIFont, showsSubtitle: Bool) -> NSAttributedString {
         let result = NSMutableAttributedString()
-        if let ratingText {
-            result.append(NSAttributedString(string: ratingText, attributes: [
+        if let rating {
+            result.append(NSAttributedString(string: rating, attributes: [
                 .font: font,
                 .foregroundColor: CinemaStyle.rating,
             ]))
         }
-        let details = [category, includesBadge ? badge : nil, new_ep.index_show]
-            .compactMap { $0 }
-            .filter { !$0.isEmpty }
-            .joined(separator: " · ")
-        if !details.isEmpty {
+        let detail = showsSubtitle ? subtitle ?? episodeInfo : episodeInfo ?? subtitle
+        if let text = detail ?? badge {
             let prefix = result.length > 0 ? " · " : ""
-            result.append(NSAttributedString(string: prefix + details, attributes: [
+            result.append(NSAttributedString(string: prefix + text, attributes: [
                 .font: font,
                 .foregroundColor: CinemaStyle.textSecondary,
             ]))

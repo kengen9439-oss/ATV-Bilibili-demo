@@ -110,7 +110,7 @@ final class CinemaPillControl: UIControl {
     }
 
     private func applyTransform() {
-        let scale: CGFloat = (isFocused ? 1.08 : 1.0) * (isPressing ? 0.96 : 1.0)
+        let scale: CGFloat = (isFocused && !UIAccessibility.isReduceMotionEnabled ? 1.08 : 1.0) * (isPressing ? 0.96 : 1.0)
         transform = CGAffineTransform(scaleX: scale, y: scale)
     }
 
@@ -136,13 +136,12 @@ final class CinemaPillControl: UIControl {
     }
 }
 
-/// Full-screen hero artwork melted into the page with layered gradients.
+/// Panoramic artwork confined to the scrolling hero.
 final class CinemaBackdropView: UIView {
     private let imageView = UIImageView()
     private let shadeView = UIView()
     private let leadingShade = CAGradientLayer()
     private let bottomShade = CAGradientLayer()
-    private let topShade = CAGradientLayer()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -161,16 +160,13 @@ final class CinemaBackdropView: UIView {
         let base = CinemaStyle.base
         leadingShade.startPoint = CGPoint(x: 0, y: 0.5)
         leadingShade.endPoint = CGPoint(x: 1, y: 0.5)
-        leadingShade.colors = [0.9, 0.72, 0.3, 0].map { base.withAlphaComponent($0).cgColor }
+        leadingShade.colors = [0.62, 0.38, 0.12, 0].map { base.withAlphaComponent($0).cgColor }
         leadingShade.locations = [0, 0.28, 0.55, 0.8]
 
-        bottomShade.colors = [0, 0.35, 0.86, 1].map { base.withAlphaComponent($0).cgColor }
-        bottomShade.locations = [0.3, 0.52, 0.74, 0.95]
+        bottomShade.colors = [0, 0.20, 0.68, 1].map { base.withAlphaComponent($0).cgColor }
+        bottomShade.locations = [0.32, 0.58, 0.84, 1]
 
-        topShade.colors = [0.7, 0.3, 0].map { base.withAlphaComponent($0).cgColor }
-        topShade.locations = [0, 0.14, 0.3]
-
-        for shade in [leadingShade, bottomShade, topShade] {
+        for shade in [leadingShade, bottomShade] {
             shadeView.layer.addSublayer(shade)
         }
     }
@@ -184,25 +180,19 @@ final class CinemaBackdropView: UIView {
         super.layoutSubviews()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for shade in [leadingShade, bottomShade, topShade] {
+        for shade in [leadingShade, bottomShade] {
             shade.frame = bounds
         }
         CATransaction.commit()
     }
 
     func show(_ url: URL?) {
-        guard let url else {
-            imageView.kf.cancelDownloadTask()
-            imageView.kf.setImage(with: nil as URL?)
-            return
-        }
-        // Keep the old frame until the new one is ready, but never leave it behind a failed load.
+        imageView.kf.cancelDownloadTask()
+        // Kingfisher multiplies the longest side by scaleFactor. Limit decoded pixels only.
         imageView.kf.setImage(with: url, options: [
-            .processor(DownsamplingImageProcessor(size: CGSize(width: 1920, height: 1080))),
-            .keepCurrentImageWhileLoading,
-            .onFailureImage(nil),
-            .transition(.fade(0.4)),
-            .forceTransition,
+            .processor(DownsamplingImageProcessor(size: CGSize(width: 3840, height: 1440))),
+            .scaleFactor(1),
+            .transition(.fade(UIAccessibility.isReduceMotionEnabled ? 0 : 0.25)),
         ])
     }
 }

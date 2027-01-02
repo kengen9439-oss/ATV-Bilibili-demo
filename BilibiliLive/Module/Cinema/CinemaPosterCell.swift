@@ -10,8 +10,9 @@ import UIKit
 
 /// Portrait poster with the title and score underneath.
 class CinemaPosterCell: BLMotionCollectionViewCell {
-    /// Height taken by the two text lines below the 3:4 poster.
-    static let captionHeight: CGFloat = 84
+    static let posterWidth: CGFloat = 264
+    static let cellHeight: CGFloat = posterWidth * 4 / 3 + captionHeight
+    private static let captionHeight: CGFloat = 84
 
     let posterView = UIImageView()
     private let titleLabel = MarqueeLabel()
@@ -66,13 +67,13 @@ class CinemaPosterCell: BLMotionCollectionViewCell {
         posterLeading?.update(offset: inset)
     }
 
-    func configure(season: CinemaSeason) {
+    func configure(season: CinemaSeason, showsSubtitle: Bool = false) {
         titleLabel.text = season.title
-        let meta = season.cinemaMeta(font: .systemFont(ofSize: 22, weight: .medium))
+        let meta = season.cinemaMeta(font: .systemFont(ofSize: 22, weight: .medium), showsSubtitle: showsSubtitle)
         metaLabel.attributedText = meta
-        accessibilityLabel = season.title + "，" + meta.string
+        accessibilityLabel = meta.length == 0 ? season.title : season.title + "，" + meta.string
         setPosterActive(false)
-        posterURL = season.cinemaPosterURL
+        posterURL = season.cover
     }
 
     /// Offscreen posters drop their bitmap so a hundred-item wall stays light on memory.
@@ -80,10 +81,7 @@ class CinemaPosterCell: BLMotionCollectionViewCell {
         guard active != isPosterActive else { return }
         isPosterActive = active
         if active {
-            posterView.kf.setImage(with: posterURL, options: [
-                .processor(DownsamplingImageProcessor(size: CGSize(width: 480, height: 640))),
-                .transition(.fade(0.2)),
-            ])
+            posterView.kf.setImage(with: posterURL, options: [.transition(.fade(0.2))])
         } else {
             posterView.kf.cancelDownloadTask()
             posterView.kf.setImage(with: nil as URL?)
@@ -127,9 +125,6 @@ class CinemaPosterCell: BLMotionCollectionViewCell {
 
 /// Chart card: an oversized rank numeral tucked behind the poster's left edge.
 final class CinemaRankCell: CinemaPosterCell {
-    static let posterWidth: CGFloat = 264
-    static let cellHeight: CGFloat = posterWidth * 4 / 3 + CinemaPosterCell.captionHeight
-
     private static let overlap: CGFloat = 30
     private let rankLabel = UILabel()
 
