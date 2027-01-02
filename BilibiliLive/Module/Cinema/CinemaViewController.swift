@@ -6,8 +6,8 @@
 import SnapKit
 import UIKit
 
-struct CinemaSeason: Decodable {
-    struct NewEP: Decodable {
+struct CinemaSeason: Codable, Hashable {
+    struct NewEP: Codable, Hashable {
         let cover: String
         let index_show: String
     }
@@ -31,7 +31,7 @@ struct CinemaSeason: Decodable {
         season_id = try fields.decode(Int.self, forKey: .season_id)
         new_ep = try fields.decode(NewEP.self, forKey: .new_ep)
         rating = (try? fields.decode(String.self, forKey: .rating))
-            ?? (try? fields.decode(Double.self, forKey: .rating)).map { String() }
+            ?? (try? fields.decode(Double.self, forKey: .rating)).map { value in String(value) }
         badge = try? fields.decode(String.self, forKey: .badge)
         ss_horizontal_cover = try? fields.decode(String.self, forKey: .ss_horizontal_cover)
     }
